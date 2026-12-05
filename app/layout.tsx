@@ -4,7 +4,7 @@ import { connection } from "next/server";
 import "katex/dist/katex.min.css";
 import "./globals.css";
 import { AppearanceProvider } from "@/components/settings/appearance";
-import { ensureBlobHydrated, hasWebPageSession, readThemeBoot } from "@/src/server";
+import { defaultThemeBoot, ensureBlobHydrated, hasWebPageSession, readThemeBoot } from "@/src/server";
 
 // Chrome = JetBrains Mono, teaching prose = Source Sans 3, titles = CMU
 // Serif (the bundled lh-cmu @font-face in globals.css — no CDN).
@@ -33,9 +33,11 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 	// prerendered route (settings) would bake the BUILD machine's record.
 	await connection();
 	// Vercel: the settings record and custom themes live in Blob. Skip on
-	// unauthenticated requests (/login) so anonymous visits never hit Blob.
-	if (await hasWebPageSession()) await ensureBlobHydrated();
-	const { appearance, theme, vars } = readThemeBoot();
+	// unauthenticated requests (/login) so anonymous visits never hit Blob
+	// or leak a warm instance's saved theme.
+	const authed = await hasWebPageSession();
+	if (authed) await ensureBlobHydrated();
+	const { appearance, theme, vars } = authed ? readThemeBoot() : defaultThemeBoot();
 	return (
 		<html
 			lang="en"
@@ -44,7 +46,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 			suppressHydrationWarning
 		>
 			<body className="min-h-dvh antialiased">
-				<AppearanceProvider initialAppearance={appearance} initialTheme={theme}>
+				<AppearanceProvider initialAppearance={appearance} initialTheme={theme} loadCustomThemes={authed}>
 					{children}
 				</AppearanceProvider>
 			</body>
