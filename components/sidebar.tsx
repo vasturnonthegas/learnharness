@@ -961,7 +961,10 @@ function SessionsSidebar() {
 				open ? "w-72" : "w-0",
 			)}
 		>
-			<div className="flex h-full w-72 flex-col border-r bg-background">
+			{/* Short mobile landscape (<768 wide, <=520 tall): the whole column
+			    scrolls so the footer (Sign out) stays reachable; the session list
+			    takes its natural height there instead of collapsing to 0. */}
+			<div className="flex h-full w-72 flex-col border-r bg-background max-md:[@media(max-height:520px)]:overflow-y-auto max-md:[@media(max-height:520px)]:overscroll-contain">
 				{/* LH wordmark — the owner's header; close toggle sits at the edge.
 				    Merged chrome (2026-09-17): in Electron this band is the
 				    window's drag surface and starts after the traffic lights
@@ -1144,7 +1147,7 @@ function SessionsSidebar() {
 
 				{/* The bar overlays the rows (owner polish round): rules and
 				    highlights run to the edge; it shows while scrolling/hovering. */}
-				<OverlayScrollArea scrollRef={listRef} data-testid="session-list" className="flex flex-col" {...folderDrop.containerProps}>
+				<OverlayScrollArea scrollRef={listRef} data-testid="session-list" className="flex flex-col" areaClassName="max-md:[@media(max-height:520px)]:flex-none" {...folderDrop.containerProps}>
 					{(creatingFolder?.parentId === null || (rows !== null && rows.length > 0)) && (
 						<div data-testid="session-rows">
 							{creatingFolder?.parentId === null && (
