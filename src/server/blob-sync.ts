@@ -293,6 +293,18 @@ export async function flushAfterTurnSettles(): Promise<void> {
 	await afterResponse(() => flushWhenTurnsSettle());
 }
 
+/** Keep a Vercel function alive until background work finishes, then flush to Blob. */
+export async function keepAliveAndFlush(work: Promise<unknown>): Promise<void> {
+	if (!blobSyncActive()) return;
+	await afterResponse(async () => {
+		try {
+			await work;
+		} finally {
+			await flushPendingBlobSyncs().catch((error) => console.error("[blob-sync]", error));
+		}
+	});
+}
+
 /** Schedule work after the response when running inside a Next request. */
 async function afterResponse(task: () => Promise<void>): Promise<void> {
 	try {
@@ -303,20 +315,38 @@ async function afterResponse(task: () => Promise<void>): Promise<void> {
 	}
 }
 
-/** Wrap a route handler: hydrate, run, flush. Streamed responses that write
- * after returning are flushed again once the response finishes. Without
- * Blob sync the handler runs unchanged (synchronous handlers stay synchronous). */
+const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+function isMutatingRequest(args: unknown[]): boolean {
+	const first = args[0];
+	if (!first || typeof first !== "object" || !("method" in first)) return false;
+	const method = (first as { method?: unknown }).method;
+	return typeof method === "string" && !READ_METHODS.has(method.toUpperCase());
+}
+
+/** Wrap a route handler: hydrate, run, flush. Mutating requests force a fresh
+ * hydration so a second instance never overwrites a recent save, and fail with
+ * 503 if the Blob flush fails. Without Blob sync the handler runs unchanged. */
 export function withBlobPersistence<H extends (...args: any[]) => Response | Promise<Response>>(handler: H): H {
 	const wrapped = (...args: Parameters<H>) => {
 		if (!blobSyncActive()) return handler(...args);
 		return (async () => {
-			await ensureBlobHydrated();
+			const mutating = isMutatingRequest(args);
+			await ensureBlobHydrated({ force: mutating });
+			const response = await handler(...args);
+			await afterResponse(() => flushPendingBlobSyncs().catch((error) => console.error("[blob-sync]", error)));
 			try {
-				return await handler(...args);
-			} finally {
-				await afterResponse(() => flushPendingBlobSyncs().catch((error) => console.error("[blob-sync]", error)));
-				await flushPendingBlobSyncs().catch((error) => console.error("[blob-sync]", error));
+				await flushPendingBlobSyncs();
+			} catch (error) {
+				console.error("[blob-sync]", error);
+				if (mutating) {
+					return Response.json(
+						{ error: "Failed to persist changes to storage. Please retry." },
+						{ status: 503, headers: { "Cache-Control": "no-store" } },
+					);
+				}
 			}
+			return response;
 		})();
 	};
 	return wrapped as H;
