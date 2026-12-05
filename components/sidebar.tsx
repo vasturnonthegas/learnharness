@@ -77,7 +77,9 @@ import { FilePathDropZone } from "@/components/file-path-drop-zone";
 const SIDEBAR_AUTOCLOSE = 928;
 
 // Module scope, guarded for SSR (the server has no navigator).
-const IS_ELECTRON = typeof navigator !== "undefined" && navigator.userAgent.includes("Electron");
+function isElectron(): boolean {
+	return typeof navigator !== "undefined" && navigator.userAgent.includes("Electron");
+}
 
 declare global {
 	interface Window {
@@ -192,14 +194,14 @@ export function SidebarProvider({ children, webAuth = false }: { children: React
 	}, []);
 	// Electron narrow windows are not a drawer (toggle keeps expandWindow()).
 	const closeDrawer = useCallback(() => {
-		if (mobileRef.current && !IS_ELECTRON) setOpen(false);
+		if (mobileRef.current && !isElectron()) setOpen(false);
 	}, []);
 	const findToggle = useCallback(() => {
 		for (const element of togglesRef.current) if (isInteractionElementVisible(element)) return element;
 		return null;
 	}, []);
 	const closeDrawerForDialog = useCallback(() => {
-		if (!mobileRef.current || IS_ELECTRON || !openRef.current) return;
+		if (!mobileRef.current || isElectron() || !openRef.current) return;
 		// Commit the close first: the header toggle becomes visible and the
 		// drawer inert, so the dialog records the toggle as its opener.
 		flushSync(() => setOpen(false));
@@ -207,12 +209,13 @@ export function SidebarProvider({ children, webAuth = false }: { children: React
 	}, [findToggle]);
 
 	useEffect(() => {
+		const electron = isElectron();
 		// Electron shell detection (merged chrome, 2026-09-17): keys the
 		// .lh-electron CSS (app/globals.css) that turns the header bands
 		// into the window's drag surface. Post-mount only — server HTML
 		// and first client render must agree (no hydration mismatch),
 		// and in the plain browser the class never appears.
-		if (IS_ELECTRON) {
+		if (electron) {
 			document.documentElement.classList.add("lh-electron");
 			document.documentElement.dataset.lhPlatform = window.lh?.platform ?? "";
 		}
@@ -228,7 +231,9 @@ export function SidebarProvider({ children, webAuth = false }: { children: React
 		void window.lh?.getZoom?.().then(setZoomVar);
 
 		// Default: open (first run introduces the sidebar); phones start closed.
-		const query = window.matchMedia?.(MOBILE_SIDEBAR_QUERY);
+		// Electron owns narrow windows via SIDEBAR_AUTOCLOSE + expandWindow(),
+		// so it never enters mobile drawer mode or resets open across 768px.
+		const query = !electron ? window.matchMedia?.(MOBILE_SIDEBAR_QUERY) : undefined;
 		const isMobile = query?.matches ?? false;
 		setMobile(isMobile);
 		setOpen(initialSidebarOpen({ mobile: isMobile, stored: localStorage.getItem(STORAGE_KEY) }));
@@ -256,7 +261,7 @@ export function SidebarProvider({ children, webAuth = false }: { children: React
 	// Both this and the mount effect land before the first paint, so a
 	// narrow window never flashes the open sidebar on load.
 	useEffect(() => {
-		if (!IS_ELECTRON) return; // plain-browser tabs open freely
+		if (!isElectron()) return; // plain-browser tabs open freely
 		const onResize = () => setNarrow(window.innerWidth < SIDEBAR_AUTOCLOSE);
 		onResize();
 		window.addEventListener("resize", onResize);
@@ -266,7 +271,7 @@ export function SidebarProvider({ children, webAuth = false }: { children: React
 	const toggle = useCallback(() => {
 		// Mobile: a drawer, never persisted as the desktop preference. Electron
 		// narrow windows keep their expandWindow() behavior instead.
-		if (mobile && !IS_ELECTRON) {
+		if (mobile && !isElectron()) {
 			if (!open && openBlockedRef.current?.()) return;
 			setOpen((v) => !v);
 			return;
@@ -276,8 +281,8 @@ export function SidebarProvider({ children, webAuth = false }: { children: React
 		// listener flips `narrow` and the sidebar appears. The preference
 		// persists like any other open, so a restart at a narrow width
 		// still auto-restores when widened.
-		if (narrow && !open) {
-			localStorage.setItem(STORAGE_KEY, "0");
+		if (narrow) {
+			localStorage.setItem(STORAGE_KEY, "1");
 			setOpen(true);
 			window.lh?.expandWindow();
 			return;

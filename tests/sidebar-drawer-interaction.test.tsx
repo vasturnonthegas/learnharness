@@ -335,4 +335,46 @@ describe("SidebarProvider — drawer state below 768px", () => {
 		assert.equal(sidebar.open, false);
 		assert.equal(f.storage.get("lh:sidebar-open"), "0", "desktop preference persisted");
 	});
+
+	it("Electron narrow window widening persists open and shows the sidebar on the first click", async () => {
+		const origNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+		Object.defineProperty(globalThis, "navigator", {
+			configurable: true,
+			value: { userAgent: "Mozilla/5.0 Electron/35.0.0" },
+		});
+		try {
+			const f = fixture({ mobileQuery: true });
+			f.storage.set("lh:sidebar-open", "0");
+			let expanded = 0;
+			window.lh = {
+				expandWindow() {
+					expanded += 1;
+					Object.assign(window, { innerWidth: 928 });
+					window.dispatchEvent(new window.Event("resize"));
+				},
+			};
+			await f.render(<SidebarProvider><Consumer /></SidebarProvider>);
+			assert.equal(sidebar.mobile, false, "Electron narrow windows stay out of mobile drawer mode");
+			assert.equal(sidebar.open, false, "narrow Electron window starts with sidebar closed");
+
+			await act(async () => { sidebar.toggle(); });
+			assert.equal(expanded, 1, "toggle asks Electron to widen the window");
+			assert.equal(f.storage.get("lh:sidebar-open"), "1", "widening persists open preference");
+			assert.equal(sidebar.open, true, "sidebar opens immediately once widened past SIDEBAR_AUTOCLOSE");
+
+			// Also cover an auto-closed narrow window (stored preference already "1").
+			await act(async () => {
+				Object.assign(window, { innerWidth: 600 });
+				window.dispatchEvent(new window.Event("resize"));
+			});
+			assert.equal(sidebar.open, false, "narrowing below SIDEBAR_AUTOCLOSE auto-closes the sidebar");
+			await act(async () => { sidebar.toggle(); });
+			assert.equal(expanded, 2, "toggle while auto-closed still widens the Electron window");
+			assert.equal(f.storage.get("lh:sidebar-open"), "1");
+			assert.equal(sidebar.open, true, "sidebar opens on the first click after widening");
+		} finally {
+			if (origNavigator) Object.defineProperty(globalThis, "navigator", origNavigator);
+			else Reflect.deleteProperty(globalThis, "navigator");
+		}
+	});
 });
