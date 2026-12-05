@@ -9,11 +9,13 @@
  *   PUT → 200 {positions: {...}} with whatever survived sanitizing
  *         (empty object = nothing written).
  */
-import { commitPositions } from "@/src/server";
+import { commitPositions, withBlobPersistence } from "@/src/server";
+
+export const PUT = withBlobPersistence(handlePut);
 
 export const dynamic = "force-dynamic";
 
-export async function PUT(request: Request) {
+async function handlePut(request: Request) {
 	let body: unknown;
 	try {
 		body = await request.json();

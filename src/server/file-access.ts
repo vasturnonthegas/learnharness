@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import type { FileAccessPolicy } from "../agent/tools/file-access.ts";
 import { readFileAccessSettings } from "../store/settings.ts";
+import { webAuthEnabled } from "./web-auth.ts";
 
 export function expandFolder(folder: string, home: string = os.homedir()): string {
 	if (folder === "~") return home;
@@ -13,7 +14,11 @@ export function expandFolder(folder: string, home: string = os.homedir()): strin
 	return path.resolve(folder);
 }
 
+export const CLOUD_FILE_ACCESS_ERROR = "Local filesystem access is disabled in cloud web mode.";
+
 export function fileAccessPolicy(): FileAccessPolicy {
+	// Cloud web mode: the server's filesystem is not the learner's.
+	if (webAuthEnabled()) return { restricted: true, folders: [], error: CLOUD_FILE_ACCESS_ERROR };
 	const result = readFileAccessSettings();
 	if (!result.ok) return { restricted: true, folders: [], error: result.error };
 	return { restricted: result.settings.restricted, folders: result.settings.folders.map((folder) => expandFolder(folder)) };

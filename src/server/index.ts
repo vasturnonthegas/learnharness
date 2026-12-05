@@ -66,3 +66,8 @@ export { claudeCodeInstallationResponse } from "./claude-code.ts";
 // No import side effects; the boot sync lives in stores.ts.
 export * from "./custom-provider.ts";
 export { customProviderGet, customProviderMutation } from "./custom-provider-http.ts";
+// Cloud web mode (LH_WEB_AUTH=1 / VERCEL=1): the owner session gate, the
+// lockdown refusals, and the Vercel Blob mirror of the data directory.
+export { cloudFeatureRefusal, hasWebPageSession, requireWebPageSession, webAuthEnabled } from "./web-auth.ts";
+export { loginResponse, logoutResponse, sessionResponse } from "./auth-http.ts";
+export { ensureBlobHydrated, flushAfterTurnSettles, flushPendingBlobSyncs, withBlobPersistence } from "./blob-sync.ts";

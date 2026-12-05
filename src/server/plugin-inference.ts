@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
+import { syncFileToBlob } from "./blob-sync.ts";
 import * as path from "node:path";
 import { normalizeContext, type AssistantMessage, type AssistantMessageEvent, type SimpleStreamOptions, type Usage } from "@earendil-works/pi-ai";
 import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
@@ -114,7 +115,9 @@ export function createPluginInference(
 			cost: { input: usage.cost.input, output: usage.cost.output, cacheRead: usage.cost.cacheRead, cacheWrite: usage.cost.cacheWrite, total: usage.cost.total },
 		} };
 		fs.mkdirSync(directory, { recursive: true });
-		fs.appendFileSync(path.join(/* turbopackIgnore: true */ directory, "usage.jsonl"), `${JSON.stringify(row)}\n`, { mode: 0o600 });
+		const usageFile = path.join(/* turbopackIgnore: true */ directory, "usage.jsonl");
+		fs.appendFileSync(usageFile, `${JSON.stringify(row)}\n`, { mode: 0o600 });
+		syncFileToBlob(usageFile);
 	};
 	const engineFor = async (model: PluginModelSpec, purpose: PluginCallPurpose, options?: PluginInferenceOptions): Promise<PiEngine> => {
 		check(signal);

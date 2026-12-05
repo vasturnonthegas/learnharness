@@ -46,14 +46,17 @@ import {
 	validateModelsSettings,
 	writeSettingsRecord,
 	type SettingsBodyResult,
+	withBlobPersistence,
 } from "@/src/server";
+
+export const PUT = withBlobPersistence(handlePut);
 
 export const dynamic = "force-dynamic";
 
 /** One parser, result type erased to the common envelope. */
 type AnySectionParser = (body: unknown) => SettingsBodyResult<unknown>;
 
-export async function PUT(request: Request, ctx: { params: Promise<{ section: string }> }) {
+async function handlePut(request: Request, ctx: { params: Promise<{ section: string }> }) {
 	const { section } = await ctx.params;
 	const parser = (SETTINGS_SECTIONS as Record<string, AnySectionParser>)[section];
 	if (!parser) {

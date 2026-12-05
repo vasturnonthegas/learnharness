@@ -18,15 +18,23 @@
  * An unreadable or corrupt auth.json fails both methods with a 500 and
  * leaves the file untouched (issue #523): no write starts from {}.
  */
-import { AuthStorageError, isWritableAuthKey, deleteKey, saveKey } from "@/src/server";
+import { AuthStorageError, isWritableAuthKey, deleteKey, saveKey, webAuthEnabled } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
 const STORAGE_ERROR = "Authorization storage is unavailable. No changes were saved.";
 
+/** Cloud web mode: keys come from the deployment environment only. */
+function keysLocked(): Response | undefined {
+	if (!webAuthEnabled()) return;
+	return Response.json({ error: "Keys are managed via deployment environment" }, { status: 403, headers: { "Cache-Control": "no-store" } });
+}
+
 type Params = { params: Promise<{ id: string }> };
 
 export async function PUT(req: Request, { params }: Params) {
+	const locked = keysLocked();
+	if (locked) return locked;
 	const { id } = await params;
 	if (!isWritableAuthKey(id)) {
 		return Response.json({ error: `unknown key "${id}"` }, { status: 404 });
@@ -51,6 +59,8 @@ export async function PUT(req: Request, { params }: Params) {
 }
 
 export async function DELETE(_req: Request, { params }: Params) {
+	const locked = keysLocked();
+	if (locked) return locked;
 	const { id } = await params;
 	if (!isWritableAuthKey(id)) {
 		return Response.json({ error: `unknown key "${id}"` }, { status: 404 });

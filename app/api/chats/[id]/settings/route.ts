@@ -5,8 +5,11 @@ import {
 	parseSettingsBody,
 	stores,
 	validateChatSettings,
+	withBlobPersistence,
 } from "@/src/server";
 import type { ChatSettings } from "@/src/core";
+
+export const PUT = withBlobPersistence(handlePut);
 
 /**
  * The per-chat model control (model-control wave): replace-whole settings —
@@ -24,7 +27,7 @@ import type { ChatSettings } from "@/src/core";
  * The body parsing itself is shared with the draft route
  * (src/server/settings-body.ts, default-settings wave 2026-09-18).
  */
-export async function PUT(req: Request, { params }: { params: Promise<{ id: string }> }) {
+async function handlePut(req: Request, { params }: { params: Promise<{ id: string }> }) {
 	const { id } = await params;
 	if (!getChat(id)) return Response.json({ error: "Not found" }, { status: 404 });
 

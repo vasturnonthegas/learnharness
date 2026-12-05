@@ -111,3 +111,5 @@ export * from "./plugin-submissions.ts";
 export type * from "./plugin-ui.ts";
 export type * from "./plugin-tree.ts";
 export * from "./plugin-agents.ts";
+// Cloud web mode: only the browser-safe redirect guard rides the barrel.
+export { safeNextPath } from "./web-auth-token.ts";

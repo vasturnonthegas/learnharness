@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { syncFileToBlob } from "../server/blob-sync.ts";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { PluginAgentRecord } from "../core/plugin-agents.ts";
@@ -68,6 +69,7 @@ export function createPluginAgentRecordStore(directory: string): PluginAgentReco
 				fs.fsyncSync(fd);
 				fs.closeSync(fd); fd = undefined;
 				fs.renameSync(temporary, file);
+				syncFileToBlob(file);
 			} finally {
 				if (fd !== undefined) fs.closeSync(fd);
 				try { fs.unlinkSync(temporary); }

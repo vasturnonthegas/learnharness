@@ -11,6 +11,24 @@ const nextConfig: NextConfig = {
 	// proxy buffer, not a rejection gate: the import route also bounds reads,
 	// validates actual file bytes and handles incomplete multipart bodies.
 	experimental: { proxyClientMaxBodySize: MAX_IMPORT_BODY_BYTES },
+	// Security headers on every response. DENY framing is safe: the one
+	// iframe (components/artifacts/demo-card.tsx) renders srcDoc, never a
+	// same-origin URL. Dictation needs the microphone on this origin.
+	// Browsers ignore HSTS over plain HTTP (localhost, the desktop shell).
+	async headers() {
+		return [
+			{
+				source: "/:path*",
+				headers: [
+					{ key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" },
+					{ key: "X-Content-Type-Options", value: "nosniff" },
+					{ key: "X-Frame-Options", value: "DENY" },
+					{ key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+					{ key: "Permissions-Policy", value: "camera=(), geolocation=(), payment=(), microphone=(self)" },
+				],
+			},
+		];
+	},
 	// Desktop target (Electron wrapper, 2026-09-17): standalone output = a
 	// self-contained .next/standalone/server.js the Electron shell spawns
 	// on 127.0.0.1. Harmless for plain web deploys (extra build output).

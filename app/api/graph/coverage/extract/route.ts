@@ -15,11 +15,14 @@ import {
 	ExtractionStageUnavailableError,
 	formatExtractionError,
 	getChat,
+	withBlobPersistence,
 } from "@/src/server";
+
+export const POST = withBlobPersistence(handlePost);
 
 export const dynamic = "force-dynamic";
 
-export async function POST(request: Request) {
+async function handlePost(request: Request) {
 	let body: unknown;
 	try {
 		body = await request.json();

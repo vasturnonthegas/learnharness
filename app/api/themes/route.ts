@@ -10,15 +10,18 @@
  */
 
 import { BUILTIN_THEMES, isBuiltinThemeId, isThemeId, parseThemeFile, themeIdFromName } from "@/src/core";
-import { themeStore } from "@/src/server";
+import { themeStore, withBlobPersistence } from "@/src/server";
+
+export const GET = withBlobPersistence(handleGet);
+export const POST = withBlobPersistence(handlePost);
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+async function handleGet() {
 	return Response.json({ themes: [...BUILTIN_THEMES, ...themeStore.listThemes()] });
 }
 
-export async function POST(request: Request) {
+async function handlePost(request: Request) {
 	const body = await request.json().catch(() => undefined);
 	if (body === undefined) return Response.json({ error: "body must be JSON" }, { status: 400 });
 	const parsed = parseThemeFile(body);

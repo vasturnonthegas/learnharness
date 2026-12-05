@@ -95,6 +95,12 @@ export function handoffTurn(chatId: string, owner: object): boolean {
 	return true;
 }
 
+/** True while any chat has a turn in flight (cloud persistence waits on it). */
+export function anyTurnRunning(): boolean {
+	for (const chatId of [...inFlight.keys()]) if (isTurnRunning(chatId)) return true;
+	return false;
+}
+
 /** True while the chat's turn is in flight; lazily evicts stale entries.
  * The eviction path is DELIBERATELY event-free: it is a leak guard for a
  * turn whose onFinish never fired (itself pathological), it runs lazily

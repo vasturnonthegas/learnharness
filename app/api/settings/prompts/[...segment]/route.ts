@@ -30,8 +30,12 @@ import {
 	isValidSegmentPath,
 	promptOverrides,
 	readSettingsRecord,
+	withBlobPersistence,
 	writeSettingsRecord,
 } from "@/src/server";
+
+export const PUT = withBlobPersistence(handlePut);
+export const DELETE = withBlobPersistence(handleDelete);
 
 export const dynamic = "force-dynamic";
 
@@ -42,7 +46,7 @@ function segmentPathFrom(segments: string[]): string | null {
 	return isValidSegmentPath(joined) ? joined : null;
 }
 
-export async function PUT(request: Request, ctx: { params: Promise<{ segment: string[] }> }) {
+async function handlePut(request: Request, ctx: { params: Promise<{ segment: string[] }> }) {
 	const { segment } = await ctx.params;
 	const path = segmentPathFrom(segment);
 	if (!path) return Response.json({ error: "invalid segment path" }, { status: 400 });
@@ -60,7 +64,7 @@ export async function PUT(request: Request, ctx: { params: Promise<{ segment: st
 	return Response.json({ path, text: body.text });
 }
 
-export async function DELETE(_request: Request, ctx: { params: Promise<{ segment: string[] }> }) {
+async function handleDelete(_request: Request, ctx: { params: Promise<{ segment: string[] }> }) {
 	const { segment } = await ctx.params;
 	const path = segmentPathFrom(segment);
 	if (!path) return Response.json({ error: "invalid segment path" }, { status: 400 });

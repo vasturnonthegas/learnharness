@@ -12,15 +12,18 @@
  * Every body is passed through sanitizeRenderSettings (src/core) before
  * touching disk: garbage clamps or falls back to defaults, never throws.
  */
-import { readRenderSettings, writeRenderSettings } from "@/src/server";
+import { readRenderSettings, withBlobPersistence, writeRenderSettings } from "@/src/server";
+
+export const GET = withBlobPersistence(handleGet);
+export const PUT = withBlobPersistence(handlePut);
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+async function handleGet() {
 	return Response.json(readRenderSettings());
 }
 
-export async function PUT(request: Request) {
+async function handlePut(request: Request) {
 	let body: unknown;
 	try {
 		body = await request.json();

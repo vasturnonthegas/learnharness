@@ -19,7 +19,7 @@ process.env.LH_DATA_DIR = path.join(tmpDir, "data");
 delete process.env.DEEPGRAM_API_KEY;
 delete process.env.LH_IGNORE_ENV_KEYS;
 
-const { GET } = await import("../app/api/stt/token/route.ts");
+const { GET, POST } = await import("../app/api/stt/token/route.ts");
 
 function restoreEnvVar(name: "LH_AUTH_FILE" | "LH_DATA_DIR" | "DEEPGRAM_API_KEY" | "LH_IGNORE_ENV_KEYS", value: string | undefined) {
 	if (value === undefined) delete process.env[name];
@@ -42,7 +42,22 @@ after(() => {
 	fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-describe("GET /api/stt/token", () => {
+describe("GET /api/stt/token (method retired)", () => {
+	it("answers 405 with Allow: POST and never mints", async () => {
+		let fetchCalled = false;
+		globalThis.fetch = (async () => {
+			fetchCalled = true;
+			return Response.json({ access_token: "unexpected" });
+		}) as typeof fetch;
+		process.env.DEEPGRAM_API_KEY = "dg-test-key-0123456789";
+		const res = GET();
+		assert.equal(res.status, 405);
+		assert.equal(res.headers.get("Allow"), "POST");
+		assert.equal(fetchCalled, false);
+	});
+});
+
+describe("POST /api/stt/token", () => {
 	it("returns 503 when DEEPGRAM_API_KEY is missing", async () => {
 		let fetchCalled = false;
 		globalThis.fetch = (async () => {
@@ -50,7 +65,7 @@ describe("GET /api/stt/token", () => {
 			return Response.json({ access_token: "unexpected" });
 		}) as typeof fetch;
 
-		const res = await GET();
+		const res = await POST();
 		const body = (await res.json()) as { message?: string };
 
 		assert.equal(res.status, 503);
@@ -66,7 +81,7 @@ describe("GET /api/stt/token", () => {
 				headers: { "content-type": "application/json" },
 			})) as typeof fetch;
 
-		const res = await GET();
+		const res = await POST();
 		const body = (await res.json()) as { message?: string };
 
 		assert.equal(res.status, 502);
@@ -85,7 +100,7 @@ describe("GET /api/stt/token", () => {
 				headers: { "content-type": "text/plain" },
 			})) as typeof fetch;
 
-		const res = await GET();
+		const res = await POST();
 		const body = (await res.json()) as { message?: string };
 
 		assert.equal(res.status, 502);
@@ -103,7 +118,7 @@ describe("GET /api/stt/token", () => {
 			err_msg: "verbose-message".repeat(100),
 		}), { status: 403 })) as typeof fetch;
 
-		const res = await GET();
+		const res = await POST();
 		const body = (await res.json()) as { message?: string };
 
 		assert.equal(res.status, 502);
@@ -121,7 +136,7 @@ describe("GET /api/stt/token", () => {
 				headers: { "content-type": "application/json" },
 			})) as typeof fetch;
 
-		const res = await GET();
+		const res = await POST();
 		const body = (await res.json()) as { message?: string };
 
 		assert.equal(res.status, 502);
@@ -140,7 +155,7 @@ describe("GET /api/stt/token", () => {
 				headers: { "content-type": "text/plain" },
 			})) as typeof fetch;
 
-		const res = await GET();
+		const res = await POST();
 		const body = (await res.json()) as { message?: string };
 
 		assert.equal(res.status, 502);
@@ -151,7 +166,7 @@ describe("GET /api/stt/token", () => {
 		process.env.DEEPGRAM_API_KEY = "dg-test-key-0123456789";
 		globalThis.fetch = (async () => Response.json({})) as typeof fetch;
 
-		const res = await GET();
+		const res = await POST();
 		const body = (await res.json()) as { message?: string };
 
 		assert.equal(res.status, 502);
@@ -164,7 +179,7 @@ describe("GET /api/stt/token", () => {
 			throw new Error("network down");
 		}) as typeof fetch;
 
-		const res = await GET();
+		const res = await POST();
 		const body = (await res.json()) as { message?: string };
 
 		assert.equal(res.status, 502);
@@ -181,7 +196,7 @@ describe("GET /api/stt/token", () => {
 			return Response.json({ access_token: "short-lived-token" });
 		}) as typeof fetch;
 
-		const res = await GET();
+		const res = await POST();
 		const body = (await res.json()) as { token?: string };
 
 		assert.equal(res.status, 200);

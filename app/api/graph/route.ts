@@ -1,4 +1,6 @@
-import { graphView } from "@/src/server";
+import { graphView, withBlobPersistence } from "@/src/server";
+
+export const GET = withBlobPersistence(handleGet);
 
 /**
  * The home graph view's data endpoint (W4; vision §1 "Home page") — thin
@@ -8,6 +10,6 @@ import { graphView } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+async function handleGet() {
 	return Response.json(graphView());
 }

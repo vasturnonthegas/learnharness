@@ -1,7 +1,8 @@
-import { pluginTransport } from "@/src/server";
+import { pluginTransport, withBlobPersistence } from "@/src/server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export function GET() { return pluginTransport.list(); }
-export function POST(request: Request) { return pluginTransport.refresh(request); }
-export function PUT(request: Request) { return pluginTransport.setCommunityEnabled(request); }
+export const GET = withBlobPersistence(() => pluginTransport.list());
+export const POST = withBlobPersistence((request: Request) => pluginTransport.refresh(request));
+// The community toggle answers 403 in cloud web mode (plugin-transport.ts).
+export const PUT = withBlobPersistence((request: Request) => pluginTransport.setCommunityEnabled(request));

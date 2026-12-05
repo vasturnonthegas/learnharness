@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { COMMUNITY_FEED_LIMIT, COMMUNITY_FEED_URL, COMMUNITY_README_IMAGE_LIMIT, COMMUNITY_README_LIMIT, COMMUNITY_README_MARKDOWN_LIMIT, COMMUNITY_ZIP_LIMIT, communityReadmeAsset, communityRepositoryFile, communityReleaseAsset, compatibleCommunityRelease, isCommunityReadmeImagePath, parseCommunityFeed, parseCommunityReadme, REPOSITORY_PATTERN, SHA256_PATTERN, type CommunityListing, type CommunityOffer, type CommunityRelease } from "../core/community-catalog.ts";
 import { PLUGIN_API_VERSION, PLUGIN_ID_PATTERN, parsePluginManifest } from "../core/plugins.ts";
 import { PluginHostError } from "./plugin-host.ts";
+import { cloudFeatureRefusal } from "./web-auth.ts";
 import { readCommunityPluginZip } from "./community-plugin-zip.ts";
 import { communityReadmeImageMime } from "./community-readme-image.ts";
 import { communityReadmeReferences } from "./community-readme-references.ts";
@@ -145,6 +146,8 @@ export function createCommunityPluginCatalog(deps: { fetch?: typeof fetch; getHo
 			} catch { throw new PluginHostError(404, "The plugin README image is unavailable."); }
 		}),
 		install: (id: string, request: Request) => handle(async () => {
+			const refused = cloudFeatureRefusal();
+			if (refused) return refused;
 			let selection: unknown;
 			try { selection = await request.json(); } catch { throw new PluginHostError(400, "Invalid install request"); }
 			const sha256 = selection && typeof selection === "object" ? Reflect.get(selection, "sha256") : undefined;
@@ -162,6 +165,8 @@ export function createCommunityPluginCatalog(deps: { fetch?: typeof fetch; getHo
 			return json({ restartRequired });
 		}),
 		uninstall: (id: string, request: Request) => handle(async () => {
+			const refused = cloudFeatureRefusal();
+			if (refused) return refused;
 			let selection: unknown;
 			try { selection = await request.json(); } catch { throw new PluginHostError(400, "Invalid uninstall request"); }
 			const revision = selection && typeof selection === "object" ? Reflect.get(selection, "revision") : undefined;

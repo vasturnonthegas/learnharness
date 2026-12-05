@@ -6,7 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { MenuShell } from "@/components/menu-shell";
 import { DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
-import { DumbbellIcon, FolderPlusIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon } from "lucide-react";
+import { DumbbellIcon, FolderPlusIcon, LogOutIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon } from "lucide-react";
 import { ActivitySection } from "@/components/activity-dock";
 import { CoverageMenuBlock } from "@/components/extraction-coverage";
 import { LhMark } from "@/components/lh-mark";
@@ -104,16 +104,28 @@ declare global {
 	}
 }
 
-const SidebarContext = createContext<{ open: boolean; toggle: () => void }>({
+const SidebarContext = createContext<{ open: boolean; toggle: () => void; mobile: boolean; webAuth: boolean }>({
 	open: false,
 	toggle: () => {},
+	mobile: false,
+	webAuth: false,
 });
 
 export function useSidebar() {
 	return useContext(SidebarContext);
 }
 
-export function SidebarProvider({ children }: { children: React.ReactNode }) {
+/** Phones: the sidebar becomes a slide-over drawer below 768px. */
+export const MOBILE_SIDEBAR_QUERY = "(max-width: 767px)";
+
+/** The open state applied after mount. Mobile always starts closed and never
+ * reads the desktop preference; desktop defaults to open on first run. */
+export function initialSidebarOpen({ mobile, stored }: { mobile: boolean; stored: string | null }): boolean {
+	if (mobile) return false;
+	return stored === null ? true : stored === "1";
+}
+
+export function SidebarProvider({ children, webAuth = false }: { children: React.ReactNode; webAuth?: boolean }) {
 	useEffect(() => {
 		const bridge = window.lh?.chatgpt;
 		if (!bridge) return;
@@ -128,6 +140,8 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	const [open, setOpen] = useState(false);
 	const [narrow, setNarrow] = useState(false);
 	const [mounted, setMounted] = useState(false);
+	const [mobile, setMobile] = useState(false);
+	const pathname = usePathname();
 
 	useEffect(() => {
 		// Electron shell detection (merged chrome, 2026-09-17): keys the
@@ -150,12 +164,29 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 		const off = window.lh?.onZoom?.(setZoomVar);
 		void window.lh?.getZoom?.().then(setZoomVar);
 
-		const stored = localStorage.getItem(STORAGE_KEY);
-		// Default: open (first run introduces the sidebar).
-		setOpen(stored === null ? true : stored === "1");
+		// Default: open (first run introduces the sidebar); phones start closed.
+		const query = window.matchMedia?.(MOBILE_SIDEBAR_QUERY);
+		const isMobile = query?.matches ?? false;
+		setMobile(isMobile);
+		setOpen(initialSidebarOpen({ mobile: isMobile, stored: localStorage.getItem(STORAGE_KEY) }));
 		setMounted(true);
-		return () => off?.();
+		// Crossing the breakpoint: entering mobile closes the drawer; leaving
+		// it restores the desktop preference.
+		const onChange = (event: MediaQueryListEvent) => {
+			setMobile(event.matches);
+			setOpen(initialSidebarOpen({ mobile: event.matches, stored: localStorage.getItem(STORAGE_KEY) }));
+		};
+		query?.addEventListener?.("change", onChange);
+		return () => {
+			off?.();
+			query?.removeEventListener?.("change", onChange);
+		};
 	}, []);
+
+	// Mobile: the drawer closes on every navigation.
+	useEffect(() => {
+		if (mobile) setOpen(false);
+	}, [pathname, mobile]);
 
 	// Narrow-window auto-close/auto-restore (see SIDEBAR_AUTOCLOSE note):
 	// fires only on actual resizes — a boolean compare, no layout work.
@@ -170,6 +201,11 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	}, []);
 
 	const toggle = useCallback(() => {
+		// Mobile: a drawer, never persisted as the desktop preference.
+		if (mobile) {
+			setOpen((v) => !v);
+			return;
+		}
 		// Opening while narrow (auto-closed, or the user's own closed-at-
 		// narrow): ask the shell to widen to the threshold — the resize
 		// listener flips `narrow` and the sidebar appears. The preference
@@ -185,7 +221,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 			localStorage.setItem(STORAGE_KEY, v ? "0" : "1");
 			return !v;
 		});
-	}, [narrow, open]);
+	}, [narrow, open, mobile]);
 
 	// ⌘B: the global shortcut dispatches kbdEventForAction("toggle-sidebar")
 	// and the context answers on exactly that name — the shared spelling
@@ -201,7 +237,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	}, [toggle]);
 
 	return (
-		<SidebarContext.Provider value={{ open: open && !narrow, toggle }}>
+		<SidebarContext.Provider value={{ open: open && !narrow, toggle, mobile, webAuth }}>
 			{/* transitions gated on mount: no slide-in flash on page load */}
 			<div className={cn("flex h-dvh", mounted && "[&_.sidebar-motion]:transition-[width,margin,opacity]")}>{children}</div>
 		</SidebarContext.Provider>
@@ -225,8 +261,8 @@ export function SidebarToggle() {
 	return (
 		<span
 			className={cn(
-				"sidebar-motion lh-no-drag relative flex h-9 shrink-0 overflow-hidden duration-200",
-				open ? "w-0 -mr-3" : "w-9 mr-0 lh-closed-toggle",
+				"sidebar-motion lh-no-drag relative flex h-9 shrink-0 overflow-hidden duration-200 max-md:h-11",
+				open ? "w-0 -mr-3" : "w-9 mr-0 lh-closed-toggle max-md:w-11",
 			)}
 		>
 			<Hint label="Open sidebar" action="toggle-sidebar">
@@ -237,7 +273,7 @@ export function SidebarToggle() {
 				aria-hidden={open}
 				tabIndex={open ? -1 : 0}
 				onClick={toggle}
-				className={cn("sidebar-motion duration-200", open ? "pointer-events-none opacity-0" : "opacity-100")}
+				className={cn("sidebar-motion touch-target duration-200", open ? "pointer-events-none opacity-0" : "opacity-100")}
 			>
 				{/* Owner, round 6: size-4, SAME as the close glyph — the toggle
 				    must not grow when the sidebar is closed (it did: size-5 here).
@@ -421,7 +457,7 @@ const KIND_FILTER_KEY = "lh:session-kind-filter";
 function SessionsSidebar() {
 	const { appearance: { compactSessionList } } = useAppearance();
 	const interactions = useInteractionLayers();
-	const { open, toggle } = useSidebar();
+	const { open, toggle, mobile, webAuth } = useSidebar();
 	const [chats, setChats] = useState<ChatListItem[] | null>(null);
 	const [query, setQuery] = useState("");
 	const [kindFilter, setKindFilter] = useState<SessionKindFilter>("all");
@@ -824,8 +860,15 @@ function SessionsSidebar() {
 	});
 
 	return (
+		<>
+		{/* Mobile: a slide-over drawer above the page, dismissed by its backdrop. */}
+		<SidebarBackdrop visible={mobile && open} onClose={toggle} />
 		<aside
-			className={cn("sidebar-motion shrink-0 overflow-hidden duration-200", open ? "w-72" : "w-0")}
+			className={cn(
+				"sidebar-motion shrink-0 overflow-hidden duration-200",
+				mobile && "fixed inset-y-0 left-0 z-50 shadow-xl",
+				open ? "w-72" : "w-0",
+			)}
 			aria-hidden={!open}
 		>
 			<div className="flex h-full w-72 flex-col border-r bg-background">
@@ -863,7 +906,7 @@ function SessionsSidebar() {
 							size="icon"
 							aria-label="Close sidebar"
 							onClick={toggle}
-							className="lh-no-drag"
+							className="lh-no-drag touch-target"
 						>
 							<PanelLeftCloseIcon className="size-4" />
 						</Button>
@@ -1044,18 +1087,19 @@ function SessionsSidebar() {
 					{/* Settings entry (settings-app wave): same row language as
 					    New session — quiet, bottom-pinned, opens the centered
 					    dialog (also mod+, in the keyboard registry). */}
-					<div className="px-3 pb-3 pt-1">
+					<div className="px-3 pb-safe-3 pt-1">
 						<Hint label="Settings" action="open-settings" side="right">
 							<button
 								type="button"
 								onClick={() => openSettings()}
 								data-testid="settings-entry"
-								className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+								className="touch-target flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 							>
 								<SettingsIcon className="size-3" />
 								Settings
 							</button>
 						</Hint>
+						<SidebarSignOut webAuth={webAuth} />
 					</div>
 				</div>
 
@@ -1190,6 +1234,44 @@ function SessionsSidebar() {
 					onDeleted={onFolderDeleted}
 				/>
 			</aside>
+		</>
+	);
+}
+
+/** The mobile drawer's dismissible backdrop. */
+export function SidebarBackdrop({ visible, onClose }: { visible: boolean; onClose: () => void }) {
+	if (!visible) return null;
+	return (
+		<button
+			type="button"
+			aria-label="Close sidebar"
+			data-testid="sidebar-backdrop"
+			onClick={onClose}
+			className="fixed inset-0 z-40 cursor-default bg-black/40"
+		/>
+	);
+}
+
+/** Cloud web mode only: end the owner session, then go to the login page. */
+export function SidebarSignOut({ webAuth }: { webAuth: boolean }) {
+	const [busy, setBusy] = useState(false);
+	if (!webAuth) return null;
+	return (
+		<button
+			type="button"
+			data-testid="sign-out"
+			disabled={busy}
+			onClick={() => {
+				setBusy(true);
+				void fetch("/api/auth/logout", { method: "POST" })
+					.catch(() => undefined)
+					.finally(() => window.location.assign("/login"));
+			}}
+			className="flex min-h-11 w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-60"
+		>
+			<LogOutIcon className="size-3" />
+			Sign out
+		</button>
 	);
 }
 

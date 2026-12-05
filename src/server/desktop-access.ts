@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
+import { readSessionFromRequest, vercelWebMode, webAuthConfig, webAuthEnabled } from "./web-auth.ts";
 
 /** Browser-only mode: `next dev` / `next start` without the desktop shell's
  * per-launch secret. */
@@ -62,6 +63,73 @@ export function apiRequestRefusal(request: Request, env: Record<string, string |
 }
 
 const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+export interface APIRefusal {
+	status: 401 | 403 | 503;
+	error: string;
+}
+
+const CROSS_SITE = "Cross-site requests to the LearnHarness API are not allowed.";
+
+/** Exact LH_ALLOWED_HOSTS names (comma-separated, case-insensitive). "*" is never a wildcard. */
+function allowedHostNames(env: Record<string, string | undefined>): string[] {
+	return (env.LH_ALLOWED_HOSTS ?? "").split(",").map((name) => name.trim().toLowerCase()).filter((name) => name && name !== "*");
+}
+
+/** Web-auth Host pinning. Reads the Host header only, never X-Forwarded-Host.
+ * On Vercel the host must be listed in LH_ALLOWED_HOSTS, and an empty list
+ * fails closed (503). Elsewhere localhost names and IP literals also pass. */
+export function webAuthHostRefusal(request: Request, env: Record<string, string | undefined> = process.env): APIRefusal | undefined {
+	const allowed = allowedHostNames(env);
+	const onVercel = vercelWebMode(env);
+	if (onVercel && allowed.length === 0) return { status: 503, error: "LH_ALLOWED_HOSTS must list this deployment's host names." };
+	let host: string | null;
+	try { host = request.headers.get("host") ?? new URL(request.url).host; } catch { host = null; }
+	if (!host) return { status: 403, error: "This host name is not allowed." };
+	let hostname: string;
+	try { hostname = new URL(`http://${host}`).hostname.toLowerCase(); } catch { return { status: 403, error: "This host name is not allowed." }; }
+	if (allowed.includes(hostname)) return;
+	if (!onVercel && (hostname === "localhost" || hostname.endsWith(".localhost") || isIP(hostname.replace(/^\[|\]$/g, "")) !== 0)) return;
+	return { status: 403, error: "This host name is not allowed. Add it to LH_ALLOWED_HOSTS." };
+}
+
+/** Web-auth CSRF rules for state-changing methods (anything but GET/HEAD/OPTIONS):
+ * refuse when Sec-Fetch-Site is present and not same-origin, when Origin is
+ * present and not this origin, or when both headers are absent. */
+export function webAuthCsrfRefusal(request: Request): string | undefined {
+	if (READ_METHODS.has(request.method.toUpperCase())) return;
+	const site = request.headers.get("sec-fetch-site");
+	const origin = request.headers.get("origin");
+	if (site !== null && site !== "same-origin") return CROSS_SITE;
+	if (origin !== null && origin !== subscriptionRequestOrigin(request)) return CROSS_SITE;
+	if (site === null && origin === null) return CROSS_SITE;
+}
+
+/** True for /api/auth and everything under it: those routes answer without a session. */
+export function isAuthAPIPath(pathname: string): boolean {
+	return pathname === "/api/auth" || pathname.startsWith("/api/auth/");
+}
+
+/** The mode-aware API gate used by Proxy and the streamed document route.
+ * Web auth is checked first: config (503), Host (403/503), session (401,
+ * except /api/auth/*), then CSRF (403). Otherwise it delegates to the
+ * unchanged synchronous apiRequestRefusal, as a 403. */
+export async function apiRequestRefusalAsync(request: Request, env: Record<string, string | undefined> = process.env): Promise<APIRefusal | undefined> {
+	if (!webAuthEnabled(env)) {
+		const error = apiRequestRefusal(request, env);
+		return error ? { status: 403, error } : undefined;
+	}
+	if (!webAuthConfig(env).ok) return { status: 503, error: "Web authentication is not configured." };
+	const hostRefusal = webAuthHostRefusal(request, env);
+	if (hostRefusal) return hostRefusal;
+	let pathname = "/";
+	try { pathname = new URL(request.url).pathname; } catch { /* treat as protected */ }
+	if (!isAuthAPIPath(pathname) && !(await readSessionFromRequest(request, env))) {
+		return { status: 401, error: "Authentication required." };
+	}
+	const csrf = webAuthCsrfRefusal(request);
+	if (csrf) return { status: 403, error: csrf };
+}
 
 /** Browser-only API gate: a Host check against DNS rebinding and a
  * cross-site check on writes. Writes without Origin or Sec-Fetch-Site come

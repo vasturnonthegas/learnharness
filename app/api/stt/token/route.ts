@@ -1,5 +1,5 @@
 /**
- * POST-less BYOK mint: the renderer never holds the real Deepgram key.
+ * POST /api/stt/token — BYOK mint: the renderer never holds the real Deepgram key.
  *
  * The key lives server-side only (auth.json → process.env in the desktop
  * app; .env.local in dev — same seam as OPENROUTER_API_KEY). A dictation
@@ -26,7 +26,13 @@ function formatTokenGrantError(status: number, detail: string): string {
 	return `Deepgram token grant failed (${status}): ${detail.slice(0, 200)}`;
 }
 
-export async function GET() {
+/** POST only: a token grant spends the key's quota, so it is a state change
+ * (and a GET could be triggered cross-site by a link or an image). */
+export function GET() {
+	return new Response(null, { status: 405, headers: { Allow: "POST" } });
+}
+
+export async function POST() {
 	const key = keyValue("DEEPGRAM_API_KEY");
 	if (!key) {
 		return Response.json(
