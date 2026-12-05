@@ -190,15 +190,16 @@ export function SidebarProvider({ children, webAuth = false }: { children: React
 		toggles.add(element);
 		return () => { toggles.delete(element); };
 	}, []);
+	// Electron narrow windows are not a drawer (toggle keeps expandWindow()).
 	const closeDrawer = useCallback(() => {
-		if (mobileRef.current) setOpen(false);
+		if (mobileRef.current && !IS_ELECTRON) setOpen(false);
 	}, []);
 	const findToggle = useCallback(() => {
 		for (const element of togglesRef.current) if (isInteractionElementVisible(element)) return element;
 		return null;
 	}, []);
 	const closeDrawerForDialog = useCallback(() => {
-		if (!mobileRef.current || !openRef.current) return;
+		if (!mobileRef.current || IS_ELECTRON || !openRef.current) return;
 		// Commit the close first: the header toggle becomes visible and the
 		// drawer inert, so the dialog records the toggle as its opener.
 		flushSync(() => setOpen(false));
