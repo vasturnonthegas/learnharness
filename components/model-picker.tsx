@@ -271,7 +271,9 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 	};
 
 	return (
-		<div ref={containerRef} className="relative flex min-w-0 items-center gap-1.5" data-testid="model-control">
+		// Below 360px the stats row wraps: keep model + thinking together at
+		// natural width (never shrunk to blank), right-aligned, capped to the row.
+		<div ref={containerRef} className="relative flex min-w-0 items-center gap-1.5 max-[360px]:ml-auto max-[360px]:max-w-full max-[360px]:flex-none" data-testid="model-control">
 			<Hint
 				label={effectiveId ? `${effectiveProvider ? `${effectiveProvider}:` : ""}${effectiveId}` : "Model selector"}
 				action="open-model-picker"
