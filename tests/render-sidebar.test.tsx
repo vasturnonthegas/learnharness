@@ -190,10 +190,11 @@ describe("mobile sidebar (cloud web mode, phones)", () => {
 		assert.equal(initialSidebarOpen({ mobile: false, stored: "0" }), false);
 	});
 
-	it("the backdrop renders only while the drawer is open, as a full-screen close button under it", () => {
-		assert.equal(renderToStaticMarkup(<SidebarBackdrop visible={false} onClose={() => {}} />), "");
-		const html = renderToStaticMarkup(<SidebarBackdrop visible onClose={() => {}} />);
-		assert.match(html, /<button[^>]*aria-label="Close sidebar"/);
+	it("the backdrop renders only while the drawer is open, as a hidden full-screen scrim under it (not a tab stop)", () => {
+		assert.equal(renderToStaticMarkup(<SidebarBackdrop visible={false} />), "");
+		const html = renderToStaticMarkup(<SidebarBackdrop visible />);
+		assert.doesNotMatch(html, /<button|tabindex/i, "Close button and Escape are the keyboard routes");
+		assert.match(html, /aria-hidden="true"/);
 		assert.match(html, /\bfixed\b/);
 		assert.match(html, /\binset-0\b/);
 		assert.match(html, /\bz-40\b/, "below the z-50 drawer");

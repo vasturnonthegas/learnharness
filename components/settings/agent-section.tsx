@@ -639,7 +639,8 @@ export function AgentSection({
 							    span holding BOTH triggers of the open menu. */}
 							<span
 								ref={thisMenuOpen ? menuAnchorRef : undefined}
-								className={`relative flex items-center gap-2 ${advancedModels ? "shrink-0" : ""}`}
+								// Phones: the triggers wrap within the row instead of overflowing it.
+								className={`relative flex items-center gap-2 ${advancedModels ? "shrink-0" : ""} max-md:min-w-0 max-md:shrink max-md:flex-wrap`}
 							>
 								{slot !== "strong" && <><ChatGPTBackgroundAccess provider={coord?.provider} /><NativeSubscriptionBackgroundAccess provider={coord?.provider} /></>}
 								<MenuTrigger
@@ -650,7 +651,7 @@ export function AgentSection({
 									testid={`slot-model-${slot}`}
 									open={thisMenuOpen === "model"}
 									onClick={() => setOpenMenu(thisMenuOpen === "model" ? null : { target: slot, kind: "model" })}
-									widthClass="min-w-20"
+									widthClass="min-w-20 max-md:max-w-full"
 								/>
 								<MenuTrigger
 									// Legacy display (chunk 2 item 4): no stored level + a known

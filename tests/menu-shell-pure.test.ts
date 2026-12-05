@@ -92,3 +92,41 @@ describe("menuAnchorRect — the anchor seam", () => {
 		assert.equal(menuAnchorRect({}, doc), null);
 	});
 });
+
+describe("computeMenuPlacement — horizontal fit (phones)", () => {
+	const phone = { width: 390, height: 844 };
+	const trigger = { top: 300, bottom: 328, left: 40, right: 160 };
+
+	it("slides a right-aligned menu wider than the room left of its trigger back inside the viewport", () => {
+		// The Agent model menu (22rem = 352px) from a trigger near the left edge
+		// would start at 160 − 352 = −192px: clipped. Its left edge lands at EDGE.
+		const p = computeMenuPlacement(trigger, phone, 300, "down", "right", 352);
+		assert.equal(p.style.right, 390 - 8 - 352);
+		assert.equal(390 - (p.style.right as number) - 352, 8);
+		assert.equal(p.style.maxWidth, 390 - 16);
+	});
+
+	it("slides a left-aligned menu back from the right edge", () => {
+		const p = computeMenuPlacement({ ...trigger, left: 300, right: 380 }, phone, 300, "down", "left", 176);
+		assert.equal(p.style.left, 390 - 8 - 176);
+	});
+
+	it("caps a menu wider than the viewport and pins it at EDGE", () => {
+		const p = computeMenuPlacement(trigger, { width: 320, height: 640 }, 300, "down", "right", 352);
+		assert.equal(p.style.maxWidth, 304);
+		assert.equal(p.style.right, 8);
+	});
+
+	it("leaves a menu that already fits exactly where it was anchored (desktop unchanged)", () => {
+		const desktop = { width: 1440, height: 900 };
+		const anchored = { top: 300, bottom: 328, left: 900, right: 1100 };
+		const right = computeMenuPlacement(anchored, desktop, 300, "down", "right", 352);
+		assert.equal(right.style.right, 1440 - 1100);
+		const left = computeMenuPlacement(anchored, desktop, 300, "down", "left", 352);
+		assert.equal(left.style.left, 900);
+		// Without a measured width the decision is the legacy one, key for key.
+		assert.deepEqual(computeMenuPlacement(anchored, desktop, 300, "down", "right"), {
+			side: "down", style: { right: 340, top: 332 }, maxHeight: Math.min(0.6 * 900, 900 - 8 - 332),
+		});
+	});
+});

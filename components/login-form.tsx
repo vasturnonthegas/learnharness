@@ -32,6 +32,15 @@ export function LoginForm({ next }: { next?: string | null }) {
 
 	const remaining = retryUntil === null ? 0 : Math.max(0, Math.ceil((retryUntil - now) / 1000));
 	const locked = remaining > 0;
+	// A failed attempt returns focus to the field — but a disabled input
+	// cannot take focus, so the request waits until busy/locked has cleared
+	// and the re-enabled input is committed. Never set on success or typing.
+	const refocusRef = useRef(false);
+	useEffect(() => {
+		if (busy || locked || !refocusRef.current) return;
+		refocusRef.current = false;
+		inputRef.current?.focus();
+	}, [busy, locked]);
 
 	useEffect(() => {
 		if (retryUntil === null) return;
@@ -42,7 +51,7 @@ export function LoginForm({ next }: { next?: string | null }) {
 				setRetryUntil(null);
 				setError(null);
 				window.clearInterval(timer);
-				inputRef.current?.focus();
+				refocusRef.current = true;
 			}
 		}, 250);
 		return () => window.clearInterval(timer);
@@ -76,9 +85,10 @@ export function LoginForm({ next }: { next?: string | null }) {
 				setError(body?.error ?? "Sign-in is unavailable right now.");
 			}
 			setPassword("");
-			inputRef.current?.focus();
+			refocusRef.current = true;
 		} catch {
 			setError("Couldn't reach the server. Check your connection.");
+			refocusRef.current = true;
 		} finally {
 			setBusy(false);
 		}

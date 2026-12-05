@@ -71,7 +71,8 @@ export function SettingsRow({
 	dimmed?: boolean;
 }) {
 	return (
-		<div data-testid={testid} className={cn("flex items-center justify-between gap-4 py-1", dimmed && "opacity-40")}>
+		// Phones: a control that cannot fit beside its label wraps beneath it.
+		<div data-testid={testid} className={cn("flex items-center justify-between gap-4 py-1 max-md:flex-wrap max-md:gap-y-1.5", dimmed && "opacity-40")}>
 			<span className="min-w-0">
 				<span className="block font-prose text-(length:--lh-prose-size)">{label}</span>
 				{hint && <span className="block text-xs text-muted-foreground/70">{hint}</span>}

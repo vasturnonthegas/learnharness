@@ -107,8 +107,12 @@ const WriteOrderContext = createContext<RefObject<SettingsWriteOrder> | null>(nu
  *  setup flow deep-links to Keys when no provider key exists yet). */
 export function SettingsDialogProvider({
 	children,
+	onBeforeOpen,
 }: {
 	children: React.ReactNode;
+	/** Runs synchronously before every open (AppShell: close the mobile
+	 *  drawer and move focus to the header toggle). */
+	onBeforeOpen?: () => void;
 }) {
 	const interactions = useInteractionLayers();
 	const layerId = useId();
@@ -118,6 +122,7 @@ export function SettingsDialogProvider({
 	const [landOnRow, setLandOnRow] = useState<string | null>(null);
 	const [navigationRequest, setNavigationRequest] = useState(0);
 	const open = useCallback((section?: string, row?: string) => {
+		onBeforeOpen?.();
 		// Returning to this singleton is a bounded request, not a forced pop.
 		// Controlled layers may accept closure before React commits it.
 		if (interactions.getLayer(layerId) && interactions.popTo(layerId) !== "closed") return;
@@ -126,7 +131,7 @@ export function SettingsDialogProvider({
 		setLandOn(section ? section as SectionId : "keys");
 		setLandOnRow(row ?? null);
 		setShow(true);
-	}, [interactions, layerId]);
+	}, [interactions, layerId, onBeforeOpen]);
 	const close = useCallback((): CloseOutcome => { setShow(false); return "closed"; }, []);
 	useEffect(() => window.lh?.onOpenSettings?.((section) => open(section)), [open]);
 	useEffect(() => {
@@ -172,7 +177,8 @@ function SettingsDialog({
 		renderFrame={frame => <HostDialog open layerId={layerId} ownerId={null}
 			onClose={onClose} frame={frame} aria-label="Settings"
 			backdropProps={{
-				className: "fixed inset-0 z-50 flex items-center justify-center bg-background/80",
+				// Phones: a modest margin that also clears the side safe-area insets.
+				className: "fixed inset-0 z-50 flex items-center justify-center bg-background/80 max-md:pl-[max(0.5rem,env(safe-area-inset-left))] max-md:pr-[max(0.5rem,env(safe-area-inset-right))]",
 				"data-testid": "settings-backdrop",
 			}}>{frame.props.children}</HostDialog>} />;
 }
@@ -259,6 +265,20 @@ export function SettingsDialogBody({
 		if (missingPlugin) setActive(management);
 	}, [missingPlugin, management]);
 	const selected = missingPlugin ? management : active;
+	// Phones (horizontal section row): keep the selected section in view,
+	// e.g. a deep link to a plugin page at the far end. The desktop column
+	// never scrolls horizontally, so this is inert there.
+	const navRef = useRef<HTMLElement | null>(null);
+	useEffect(() => {
+		const nav = navRef.current;
+		if (!nav || nav.scrollWidth <= nav.clientWidth) return;
+		const current = nav.querySelector<HTMLElement>("[aria-current='true']");
+		if (!current) return;
+		const bounds = nav.getBoundingClientRect();
+		const item = current.getBoundingClientRect();
+		if (item.left < bounds.left) nav.scrollLeft -= bounds.left - item.left;
+		else if (item.right > bounds.right) nav.scrollLeft += item.right - bounds.right;
+	}, [selected]);
 	const navSections: { id: SectionId; label: string; icon?: LucideIcon }[] = [
 		...SECTIONS,
 		{ id: "core-plugins", label: "Core plugins", icon: PlugIcon },
@@ -404,7 +424,7 @@ export function SettingsDialogBody({
 			aria-modal="true"
 			aria-label="Settings"
 			data-testid="settings-dialog"
-			className="settings-dialog-pop flex h-[620px] max-h-[85vh] w-[920px] max-w-[90vw] flex-col overflow-hidden rounded-md border border-border bg-card shadow-xl"
+			className="settings-dialog-pop flex h-[620px] max-h-[85vh] w-[920px] max-w-[90vw] flex-col overflow-hidden rounded-md border border-border bg-card shadow-xl max-md:w-full max-md:max-w-none"
 			onClick={(e) => e.stopPropagation()}
 		>
 			{/* Header — the app's quiet CMU title language. */}
@@ -420,7 +440,7 @@ export function SettingsDialogBody({
 					type="button"
 					aria-label="Close settings"
 					data-testid="settings-close"
-					className="ml-auto size-7 rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+					className="touch-target ml-auto size-7 rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 					onClick={onClose}
 				>
 					<svg
@@ -436,22 +456,24 @@ export function SettingsDialogBody({
 					</Hint>
 			</header>
 
-			<div className="flex min-h-0 flex-1">
+			<div className="flex min-h-0 flex-1 max-md:flex-col">
 				{/* Left nav — mono labels and theme-inherited decorative icons,
 					    active = bg-accent. */}
 				<nav
 					aria-label="Settings sections"
 					data-testid="settings-nav"
-					className="flex min-h-0 w-48 shrink-0 flex-col gap-1 overflow-y-auto border-r border-border p-2"
+					// Phones: the same buttons as one horizontally scrolling row above the content.
+					ref={navRef}
+					className="flex min-h-0 w-48 shrink-0 flex-col gap-1 overflow-y-auto border-r border-border p-2 max-md:w-full max-md:flex-row max-md:overflow-x-auto max-md:overflow-y-hidden max-md:border-r-0 max-md:border-b"
 				>
 					{navSections.map((s, index) => (
-						<div key={s.id} className="shrink-0">
-							{index === SECTIONS.length && <hr className="my-2 border-border" />}
+						<div key={s.id} className="shrink-0 max-md:flex max-md:items-center">
+							{index === SECTIONS.length && <hr className="my-2 border-border max-md:mx-1 max-md:my-0 max-md:h-5 max-md:border-t-0 max-md:border-l" />}
 							<button
 								type="button"
 								data-testid={`settings-nav-${s.id}`}
 								aria-current={selected === s.id}
-								className={`flex w-full items-center gap-2 break-words rounded-sm px-3 py-1.5 text-left font-ui text-sm transition-colors ${
+								className={`touch-target flex w-full items-center gap-2 break-words rounded-sm px-3 py-1.5 text-left font-ui text-sm transition-colors max-md:w-auto max-md:whitespace-nowrap ${
 									selected === s.id
 										? "bg-accent text-foreground"
 										: "text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -461,7 +483,7 @@ export function SettingsDialogBody({
 								{s.icon && <s.icon aria-hidden="true" focusable="false" className="size-3.5 shrink-0" />}
 								<span className="min-w-0">{s.label}</span>
 							</button>
-							{s.id === "plugins" && <hr className="my-2 border-border" />}
+							{s.id === "plugins" && <hr className="my-2 border-border max-md:mx-1 max-md:my-0 max-md:h-5 max-md:border-t-0 max-md:border-l" />}
 						</div>
 					))}
 				</nav>
