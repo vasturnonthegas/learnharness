@@ -10,7 +10,7 @@
  *                          (generate with scripts/hash-password.mjs)
  *   LH_SESSION_VERSION     optional, default "1"; bump to sign everyone out
  */
-import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { randomBytes, scrypt, scryptSync, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import {
 	LOCAL_SESSION_COOKIE,
@@ -62,17 +62,26 @@ function derive(password: string, salt: Buffer, keylen: number, params: { N: num
 	return scryptSync(password.normalize("NFC"), salt, keylen, { ...params, maxmem: 256 * params.N * params.r * params.p + 1024 * 1024 });
 }
 
+function deriveAsync(password: string, salt: Buffer, keylen: number, params: { N: number; r: number; p: number }): Promise<Buffer> {
+	return new Promise((resolve, reject) => {
+		scrypt(password.normalize("NFC"), salt, keylen, { ...params, maxmem: 256 * params.N * params.r * params.p + 1024 * 1024 }, (err, derived) => {
+			if (err) reject(err);
+			else resolve(derived);
+		});
+	});
+}
+
 export function hashPassword(password: string, params: { N: number; r: number; p: number } = DEFAULT_SCRYPT): string {
 	const salt = randomBytes(16);
 	const hash = derive(password, salt, 32, params);
 	return `scrypt$${params.N}$${params.r}$${params.p}$${salt.toString("base64")}$${hash.toString("base64")}`;
 }
 
-/** Constant-time comparison. False for a malformed hash. */
-export function verifyPassword(password: string, encoded: string): boolean {
+/** Async constant-time comparison so scrypt never blocks the event loop. False for a malformed hash. */
+export async function verifyPassword(password: string, encoded: string): Promise<boolean> {
 	const parsed = parseScryptHash(encoded);
 	if (!parsed) return false;
-	const actual = derive(password, parsed.salt, parsed.hash.length, parsed);
+	const actual = await deriveAsync(password, parsed.salt, parsed.hash.length, parsed);
 	return actual.length === parsed.hash.length && timingSafeEqual(actual, parsed.hash);
 }
 

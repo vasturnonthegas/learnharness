@@ -458,7 +458,7 @@ export function SettingsDialogBody({
 
 			<div className="flex min-h-0 flex-1 max-md:flex-col">
 				{/* Left nav — mono labels and theme-inherited decorative icons,
-					    active = bg-accent. */}
+					    active = bg-accent. Stacks as a scrollable horizontal bar below md. */}
 				<nav
 					aria-label="Settings sections"
 					data-testid="settings-nav"

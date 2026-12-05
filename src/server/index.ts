@@ -29,7 +29,7 @@ export {
 } from "../store/settings.ts";
 export { promptOverrides } from "../store/prompt-overrides.ts";
 export { themeStore } from "../store/themes.ts";
-export { readThemeBoot, type ThemeBoot } from "./theme-boot.ts";
+export { defaultThemeBoot, readThemeBoot, type ThemeBoot } from "./theme-boot.ts";
 export { isValidSegmentPath } from "../core/prompt-segments.ts";
 // The canonical segment discovery/resolution lives in the agent layer
 // (composition is an agent concern); the barrel re-exports it for the
@@ -70,4 +70,4 @@ export { customProviderGet, customProviderMutation } from "./custom-provider-htt
 // lockdown refusals, and the Vercel Blob mirror of the data directory.
 export { cloudFeatureRefusal, hasWebPageSession, requireWebPageSession, webAuthEnabled } from "./web-auth.ts";
 export { loginResponse, logoutResponse, sessionResponse } from "./auth-http.ts";
-export { ensureBlobHydrated, flushAfterTurnSettles, flushPendingBlobSyncs, withBlobPersistence } from "./blob-sync.ts";
+export { ensureBlobHydrated, flushAfterTurnSettles, flushPendingBlobSyncs, keepAliveAndFlush, withBlobPersistence } from "./blob-sync.ts";

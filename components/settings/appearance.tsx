@@ -160,12 +160,15 @@ export function AppearanceProvider({
 	children,
 	initialAppearance,
 	initialTheme,
+	loadCustomThemes = true,
 }: {
 	children: React.ReactNode;
 	/** The record's appearance delta, read server-side by the layout. */
 	initialAppearance: AppearanceSettings | undefined;
 	/** The active theme the layout resolved (a custom one included). */
 	initialTheme: Theme;
+	/** False on signed-out /login so the mount effect does not hit /api/themes. */
+	loadCustomThemes?: boolean;
 }) {
 	const [delta, setDelta] = useState<AppearanceSettings | undefined>(initialAppearance);
 	const [themes, setThemes] = useState<Theme[]>(() =>
@@ -250,10 +253,11 @@ export function AppearanceProvider({
 		}
 	}, []);
 
-	// One catalog read per app load (the imported customs).
+	// One catalog read per app load (the imported customs); skipped on signed-out /login.
 	useEffect(() => {
+		if (!loadCustomThemes) return;
 		void refreshThemes();
-	}, [refreshThemes]);
+	}, [loadCustomThemes, refreshThemes]);
 
 	const onAppearanceChange = useCallback((next: AppearanceSettings | undefined) => {
 		// There is no startup settings GET to race this save: the layout

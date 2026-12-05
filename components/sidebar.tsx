@@ -263,8 +263,9 @@ export function SidebarProvider({ children, webAuth = false }: { children: React
 	}, []);
 
 	const toggle = useCallback(() => {
-		// Mobile: a drawer, never persisted as the desktop preference.
-		if (mobile) {
+		// Mobile: a drawer, never persisted as the desktop preference. Electron
+		// narrow windows keep their expandWindow() behavior instead.
+		if (mobile && !IS_ELECTRON) {
 			if (!open && openBlockedRef.current?.()) return;
 			setOpen((v) => !v);
 			return;
@@ -1176,6 +1177,8 @@ function SessionsSidebar() {
 						<Hint label="Settings" action="open-settings" side="right">
 							<button
 								type="button"
+								// The mobile drawer closes (focus → header toggle) in
+								// SettingsDialogProvider's onBeforeOpen (AppShell).
 								onClick={() => openSettings()}
 								data-testid="settings-entry"
 								className="touch-target flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
