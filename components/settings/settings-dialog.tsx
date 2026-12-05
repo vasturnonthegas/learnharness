@@ -436,22 +436,22 @@ export function SettingsDialogBody({
 					</Hint>
 			</header>
 
-			<div className="flex min-h-0 flex-1">
+			<div className="flex min-h-0 flex-1 flex-col md:flex-row">
 				{/* Left nav — mono labels and theme-inherited decorative icons,
-					    active = bg-accent. */}
+					    active = bg-accent. Stacks as a scrollable horizontal bar below md. */}
 				<nav
 					aria-label="Settings sections"
 					data-testid="settings-nav"
-					className="flex min-h-0 w-48 shrink-0 flex-col gap-1 overflow-y-auto border-r border-border p-2"
+					className="flex shrink-0 flex-row gap-1 overflow-x-auto border-b border-border p-2 md:min-h-0 md:w-48 md:flex-col md:overflow-x-visible md:overflow-y-auto md:border-r md:border-b-0"
 				>
 					{navSections.map((s, index) => (
 						<div key={s.id} className="shrink-0">
-							{index === SECTIONS.length && <hr className="my-2 border-border" />}
+							{index === SECTIONS.length && <hr className="my-2 hidden border-border md:block" />}
 							<button
 								type="button"
 								data-testid={`settings-nav-${s.id}`}
 								aria-current={selected === s.id}
-								className={`flex w-full items-center gap-2 break-words rounded-sm px-3 py-1.5 text-left font-ui text-sm transition-colors ${
+								className={`flex min-h-10 items-center gap-2 whitespace-nowrap rounded-sm px-3 py-1.5 text-left font-ui text-sm transition-colors md:min-h-0 md:w-full md:whitespace-normal md:break-words ${
 									selected === s.id
 										? "bg-accent text-foreground"
 										: "text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -461,7 +461,7 @@ export function SettingsDialogBody({
 								{s.icon && <s.icon aria-hidden="true" focusable="false" className="size-3.5 shrink-0" />}
 								<span className="min-w-0">{s.label}</span>
 							</button>
-							{s.id === "plugins" && <hr className="my-2 border-border" />}
+							{s.id === "plugins" && <hr className="my-2 hidden border-border md:block" />}
 						</div>
 					))}
 				</nav>

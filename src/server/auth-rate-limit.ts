@@ -168,17 +168,26 @@ export function createUpstashBackend(url: string, token: string): RateLimitBacke
 		},
 		async consumeAttempt(ip) {
 			const ipKey = upstashIpKey(ip);
-			const [ipCountRaw, , ipTtlRaw, globalCountRaw, , globalTtlRaw] = await upstashPipeline(base, token, [
+			// Charge the per-IP bucket first so an already-blocked IP cannot
+			// increment the shared global counter and lock out the owner.
+			const [ipCountRaw, , ipTtlRaw] = await upstashPipeline(base, token, [
 				["INCR", ipKey],
 				["EXPIRE", ipKey, PER_IP_WINDOW_S, "NX"],
 				["TTL", ipKey],
+			]);
+			const ipCount = Number(ipCountRaw ?? 0);
+			const ipTtl = Number(ipTtlRaw ?? 0);
+			if (ipCount > PER_IP_LIMIT) {
+				return { allowed: false, retryAfterS: Math.max(1, ipTtl > 0 ? ipTtl : PER_IP_WINDOW_S) };
+			}
+			const [globalCountRaw, , globalTtlRaw] = await upstashPipeline(base, token, [
 				["INCR", UPSTASH_GLOBAL_KEY],
 				["EXPIRE", UPSTASH_GLOBAL_KEY, GLOBAL_WINDOW_S, "NX"],
 				["TTL", UPSTASH_GLOBAL_KEY],
 			]);
 			return upstashDecision(
-				Number(ipCountRaw ?? 0),
-				Number(ipTtlRaw ?? 0),
+				ipCount,
+				ipTtl,
 				Number(globalCountRaw ?? 0),
 				Number(globalTtlRaw ?? 0),
 				true,

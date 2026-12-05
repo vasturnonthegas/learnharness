@@ -65,27 +65,30 @@ describe("global limit", () => {
 });
 
 describe("backend selection and client IP", () => {
-	it("prefers Upstash atomic pipeline, then Blob, then memory", async () => {
+	it("prefers Upstash atomic pipeline, and a blocked IP does not charge global quota", async () => {
 		const original = globalThis.fetch;
 		const calls: { url: string; body?: unknown }[] = [];
+		let ipHits = 0;
 		globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-			const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+			const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown[][]) : [];
 			calls.push({ url: String(url), body });
-			return Response.json([
-				{ result: 1 },
-				{ result: 1 },
-				{ result: 900 },
-				{ result: 1 },
-				{ result: 1 },
-				{ result: 3600 },
-			]);
+			if (body[0]?.[1] === "lh:auth-rl:ip:1.2.3.4") {
+				ipHits += 1;
+				return Response.json([{ result: ipHits }, { result: 1 }, { result: 900 }]);
+			}
+			return Response.json([{ result: 1 }, { result: 1 }, { result: 3600 }]);
 		}) as typeof fetch;
 		try {
 			const upstash = selectRateLimitBackend({ UPSTASH_REDIS_REST_URL: "https://redis.example/", UPSTASH_REDIS_REST_TOKEN: "t", BLOB_READ_WRITE_TOKEN: "b" });
 			assert.deepEqual(await upstash.consumeAttempt("1.2.3.4", t0), { allowed: true });
+			assert.equal(calls.length, 2, "allowed attempt charges IP then global");
 			assert.equal(calls[0]?.url, "https://redis.example/pipeline");
 			assert.deepEqual((calls[0]?.body as unknown[][])[0], ["INCR", "lh:auth-rl:ip:1.2.3.4"]);
 			assert.deepEqual((calls[0]?.body as unknown[][])[1], ["EXPIRE", "lh:auth-rl:ip:1.2.3.4", 900, "NX"]);
+			ipHits = 5;
+			const blocked = await upstash.consumeAttempt("1.2.3.4", t0);
+			assert.deepEqual(blocked, { allowed: false, retryAfterS: 900 });
+			assert.equal(calls.length, 3, "blocked IP returns immediately without charging global quota");
 		} finally {
 			globalThis.fetch = original;
 		}

@@ -1092,7 +1092,10 @@ function SessionsSidebar() {
 						<Hint label="Settings" action="open-settings" side="right">
 							<button
 								type="button"
-								onClick={() => openSettings()}
+								onClick={() => {
+									if (mobile && open && !IS_ELECTRON) toggle();
+									openSettings();
+								}}
 								data-testid="settings-entry"
 								className="touch-target flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 							>
