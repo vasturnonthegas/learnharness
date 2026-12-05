@@ -201,8 +201,9 @@ export function SidebarProvider({ children, webAuth = false }: { children: React
 	}, []);
 
 	const toggle = useCallback(() => {
-		// Mobile: a drawer, never persisted as the desktop preference.
-		if (mobile) {
+		// Mobile: a drawer, never persisted as the desktop preference. Electron
+		// narrow windows keep their expandWindow() behavior instead.
+		if (mobile && !IS_ELECTRON) {
 			setOpen((v) => !v);
 			return;
 		}
