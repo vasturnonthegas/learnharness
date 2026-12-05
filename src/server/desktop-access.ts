@@ -28,11 +28,16 @@ export function desktopAPIAuthorized(
 /** Same-origin browser controls, not user authentication. Web/dev deliberately
  * retains the existing shared-server/API-key trust model. Never trust forwarded
  * origins or add CORS grants here. A public deployment needs its own access gate. */
-export function subscriptionRequestOrigin(request: Request): string | undefined {
+export function subscriptionRequestOrigin(
+	request: Request,
+	env: Record<string, string | undefined> = process.env,
+): string | undefined {
 	try {
 		const url = new URL(request.url);
 		const host = request.headers.get("host") ?? url.host;
-		const addressed = new URL(`${url.protocol}//${host}`);
+		// Vercel terminates TLS at the edge; internal request.url can carry http:.
+		const protocol = vercelWebMode(env) ? "https:" : url.protocol;
+		const addressed = new URL(`${protocol}//${host}`);
 		if (!["http:", "https:"].includes(addressed.protocol) || addressed.username || addressed.password || addressed.pathname !== "/" || addressed.search || addressed.hash) return;
 		return addressed.origin;
 	} catch { return; }
@@ -96,12 +101,15 @@ export function webAuthHostRefusal(request: Request, env: Record<string, string 
 /** Web-auth CSRF rules for state-changing methods (anything but GET/HEAD/OPTIONS):
  * refuse when Sec-Fetch-Site is present and not same-origin, when Origin is
  * present and not this origin, or when both headers are absent. */
-export function webAuthCsrfRefusal(request: Request): string | undefined {
+export function webAuthCsrfRefusal(
+	request: Request,
+	env: Record<string, string | undefined> = process.env,
+): string | undefined {
 	if (READ_METHODS.has(request.method.toUpperCase())) return;
 	const site = request.headers.get("sec-fetch-site");
 	const origin = request.headers.get("origin");
 	if (site !== null && site !== "same-origin") return CROSS_SITE;
-	if (origin !== null && origin !== subscriptionRequestOrigin(request)) return CROSS_SITE;
+	if (origin !== null && origin !== subscriptionRequestOrigin(request, env)) return CROSS_SITE;
 	if (site === null && origin === null) return CROSS_SITE;
 }
 
@@ -127,7 +135,7 @@ export async function apiRequestRefusalAsync(request: Request, env: Record<strin
 	if (!isAuthAPIPath(pathname) && !(await readSessionFromRequest(request, env))) {
 		return { status: 401, error: "Authentication required." };
 	}
-	const csrf = webAuthCsrfRefusal(request);
+	const csrf = webAuthCsrfRefusal(request, env);
 	if (csrf) return { status: 403, error: csrf };
 }
 

@@ -81,6 +81,24 @@ describe("Host pinning", () => {
 		assert.equal((await apiRequestRefusalAsync(req("https://127.0.0.1/api/settings", "GET", { cookie }), vercelEnv))?.status, 403, "no IP literals on Vercel");
 	});
 
+	it("on Vercel forces https: origin matching even if internal request.url is http:", async () => {
+		const cookie = await cookieFor(true);
+		const behindProxy = req("http://learn.example.com/api/chats", "POST", {
+			cookie,
+			host: "learn.example.com",
+			origin: "https://learn.example.com",
+			"sec-fetch-site": "same-origin",
+		});
+		assert.equal(await apiRequestRefusalAsync(behindProxy, vercelEnv), undefined);
+		const httpOrigin = req("http://learn.example.com/api/chats", "POST", {
+			cookie,
+			host: "learn.example.com",
+			origin: "http://learn.example.com",
+			"sec-fetch-site": "same-origin",
+		});
+		assert.equal((await apiRequestRefusalAsync(httpOrigin, vercelEnv))?.status, 403);
+	});
+
 	it("on Vercel an unset or wildcard-only list fails closed with 503", async () => {
 		const cookie = await cookieFor(true);
 		for (const hosts of [undefined, "", " , ", "*"]) {

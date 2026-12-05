@@ -21,12 +21,12 @@ const FAST = { N: 1024, r: 8, p: 1 };
 const secret = "k".repeat(32);
 
 describe("passphrase hashing", () => {
-	it("round-trips and rejects the wrong passphrase", () => {
+	it("round-trips and rejects the wrong passphrase", async () => {
 		const encoded = hashPassword("correct horse battery staple", FAST);
 		assert.match(encoded, /^scrypt\$1024\$8\$1\$[A-Za-z0-9+/]+=*\$[A-Za-z0-9+/]+=*$/);
-		assert.equal(verifyPassword("correct horse battery staple", encoded), true);
-		assert.equal(verifyPassword("correct horse battery stapl", encoded), false);
-		assert.equal(verifyPassword("", encoded), false);
+		assert.equal(await verifyPassword("correct horse battery staple", encoded), true);
+		assert.equal(await verifyPassword("correct horse battery stapl", encoded), false);
+		assert.equal(await verifyPassword("", encoded), false);
 		assert.notEqual(hashPassword("same", FAST), hashPassword("same", FAST), "random salt");
 	});
 
@@ -34,15 +34,15 @@ describe("passphrase hashing", () => {
 		assert.match(hashPassword("x"), /^scrypt\$32768\$8\$1\$/);
 	});
 
-	it("normalizes Unicode so composed and decomposed spellings match", () => {
+	it("normalizes Unicode so composed and decomposed spellings match", async () => {
 		const encoded = hashPassword("café", FAST);
-		assert.equal(verifyPassword("café", encoded), true);
+		assert.equal(await verifyPassword("café", encoded), true);
 	});
 
-	it("treats malformed hashes as no match, never as a throw", () => {
+	it("treats malformed hashes as no match, never as a throw", async () => {
 		for (const bad of ["", "plain", "scrypt$1024$8$1$c2FsdHNhbHQ=", "bcrypt$1024$8$1$c2FsdHNhbHQ=$aGFzaGhhc2hoYXNoaGFzaA==", "scrypt$1000$8$1$c2FsdHNhbHQ=$aGFzaGhhc2hoYXNoaGFzaA==", "scrypt$2097152$8$1$c2FsdHNhbHQ=$aGFzaGhhc2hoYXNoaGFzaA==", "scrypt$1024$0$1$c2FsdHNhbHQ=$aGFzaGhhc2hoYXNoaGFzaA==", "scrypt$1024$8$1$!!$aGFzaGhhc2hoYXNoaGFzaA=="]) {
 			assert.equal(parseScryptHash(bad), undefined, bad);
-			assert.equal(verifyPassword("anything", bad), false, bad);
+			assert.equal(await verifyPassword("anything", bad), false, bad);
 		}
 	});
 });

@@ -95,6 +95,28 @@ describe("POST /api/auth/login", () => {
 		const bare = new Request("http://localhost:3000/api/auth/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: PASSPHRASE }) });
 		assert.equal((await login(bare)).status, 403);
 	});
+
+	it("403 on plain HTTP non-loopback self-hosted login", async () => {
+		configure({ ...webEnv, LH_ALLOWED_HOSTS: "app.example" });
+		const httpNonLoopback = new Request("http://app.example/api/auth/login", {
+			method: "POST",
+			headers: { "content-type": "application/json", origin: "http://app.example", "sec-fetch-site": "same-origin" },
+			body: JSON.stringify({ password: PASSPHRASE }),
+		});
+		assert.equal((await login(httpNonLoopback)).status, 403);
+	});
+
+	it("503 when the rate-limiter backend fails (fail closed)", async () => {
+		setRateLimitBackendForTests({
+			async check() { throw new Error("redis down"); },
+			async consumeAttempt() { throw new Error("redis down"); },
+			async recordFailure() { throw new Error("redis down"); },
+			async recordSuccess() { throw new Error("redis down"); },
+		});
+		const res = await login(loginRequest(PASSPHRASE));
+		assert.equal(res.status, 503);
+		assert.equal(res.headers.get("cache-control"), "no-store");
+	});
 });
 
 describe("POST /api/auth/logout", () => {

@@ -65,29 +65,49 @@ describe("global limit", () => {
 });
 
 describe("backend selection and client IP", () => {
-	it("prefers Upstash, then Blob, then memory", async () => {
+	it("prefers Upstash atomic pipeline, then Blob, then memory", async () => {
 		const original = globalThis.fetch;
-		const calls: string[] = [];
-		globalThis.fetch = (async (url: string | URL | Request) => {
-			calls.push(String(url));
-			return Response.json({ result: JSON.stringify({ ip: { a: [t0] }, global: [t0] }) });
+		const calls: { url: string; body?: unknown }[] = [];
+		globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+			const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+			calls.push({ url: String(url), body });
+			return Response.json([
+				{ result: 1 },
+				{ result: 1 },
+				{ result: 900 },
+				{ result: 1 },
+				{ result: 1 },
+				{ result: 3600 },
+			]);
 		}) as typeof fetch;
 		try {
 			const upstash = selectRateLimitBackend({ UPSTASH_REDIS_REST_URL: "https://redis.example/", UPSTASH_REDIS_REST_TOKEN: "t", BLOB_READ_WRITE_TOKEN: "b" });
-			assert.deepEqual(await upstash.get(), { ip: { a: [t0] }, global: [t0] });
-			assert.equal(calls[0], "https://redis.example/get/lh%3Aauth-rate-limit");
+			assert.deepEqual(await upstash.consumeAttempt("1.2.3.4", t0), { allowed: true });
+			assert.equal(calls[0]?.url, "https://redis.example/pipeline");
+			assert.deepEqual((calls[0]?.body as unknown[][])[0], ["INCR", "lh:auth-rl:ip:1.2.3.4"]);
+			assert.deepEqual((calls[0]?.body as unknown[][])[1], ["EXPIRE", "lh:auth-rl:ip:1.2.3.4", 900, "NX"]);
 		} finally {
 			globalThis.fetch = original;
 		}
 		const memory = selectRateLimitBackend({});
-		await memory.set({ ip: { x: [1] }, global: [1] });
-		assert.deepEqual(await memory.get(), { ip: { x: [1] }, global: [1] });
+		assert.deepEqual(await memory.consumeAttempt("x", t0), { allowed: true });
+		assert.deepEqual(await memory.check("x", t0), { allowed: true });
 	});
 
-	it("uses the first X-Forwarded-For entry only on Vercel", () => {
-		const request = new Request("https://app.example/api/auth/login", { headers: { "x-forwarded-for": " 203.0.113.7 , 10.0.0.1" } });
-		assert.equal(clientIpFor(request, { VERCEL: "1" }), "203.0.113.7");
-		assert.equal(clientIpFor(request, {}), "local", "spoofable elsewhere: one shared bucket");
+	it("uses Vercel's trusted IP headers only on Vercel, never raw x-forwarded-for", () => {
+		const vercelReq = new Request("https://app.example/api/auth/login", {
+			headers: { "x-vercel-forwarded-for": " 203.0.113.7 , 10.0.0.1", "x-forwarded-for": "198.51.100.9" },
+		});
+		assert.equal(clientIpFor(vercelReq, { VERCEL: "1" }), "203.0.113.7");
+		const realIpReq = new Request("https://app.example/api/auth/login", {
+			headers: { "x-real-ip": "203.0.113.8", "x-forwarded-for": "198.51.100.9" },
+		});
+		assert.equal(clientIpFor(realIpReq, { VERCEL: "1" }), "203.0.113.8");
+		const spoofedOnly = new Request("https://app.example/api/auth/login", {
+			headers: { "x-forwarded-for": "198.51.100.9" },
+		});
+		assert.equal(clientIpFor(spoofedOnly, { VERCEL: "1" }), "unknown", "raw x-forwarded-for is not trusted");
+		assert.equal(clientIpFor(vercelReq, {}), "local", "non-Vercel uses one shared local bucket");
 		assert.equal(clientIpFor(new Request("https://app.example/"), { VERCEL: "1" }), "unknown");
 	});
 });
