@@ -15,9 +15,11 @@ import { createNotifyHub, wireSource, type NotifySource } from "../components/se
 function fakeSource() {
 	const events = new Map<string, Set<(data: string) => void>>();
 	const opens = new Set<() => void>();
+	const errors = new Set<() => void>();
 	const src: NotifySource & {
 		push(name: string, payload: unknown): void;
 		open(): void;
+		fail(): void;
 		closed: boolean;
 	} = {
 		closed: false,
@@ -26,6 +28,12 @@ function fakeSource() {
 		},
 		onOpen(cb) {
 			opens.add(cb);
+		},
+		onError(cb) {
+			errors.add(cb);
+		},
+		fail() {
+			for (const cb of errors) cb();
 		},
 		onEvent(name, cb) {
 			const set = events.get(name) ?? new Set();
@@ -104,5 +112,68 @@ describe("notify hub + wireSource (the client channel wiring)", () => {
 		assert.equal(src.closed, false, "connected until the provider unmounts");
 		disconnect();
 		assert.equal(src.closed, true, "the effect's cleanup closes the source");
+	});
+});
+
+describe("session guard (cloud web mode: a 401 on the channel)", () => {
+	function guard(state: { authenticated: boolean; webAuth: boolean } | null, path = "/chat/abc?prompt=x") {
+		const redirects: string[] = [];
+		let probes = 0;
+		return {
+			redirects,
+			probes: () => probes,
+			guard: {
+				probe: async () => { probes++; return state; },
+				redirect: (url: string) => redirects.push(url),
+				currentPath: () => path,
+			},
+		};
+	}
+	const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+	it("an error with an expired web session stops reconnecting and goes to /login?next=<current path>", async () => {
+		const hub = createNotifyHub();
+		const src = fakeSource();
+		const g = guard({ authenticated: false, webAuth: true });
+		wireSource(src, hub, g.guard);
+		src.fail();
+		await settle();
+		assert.equal(src.closed, true, "no more EventSource retries");
+		assert.deepEqual(g.redirects, [`/login?next=${encodeURIComponent("/chat/abc?prompt=x")}`]);
+	});
+
+	it("an unsafe current path falls back to next=/", async () => {
+		const hub = createNotifyHub();
+		const src = fakeSource();
+		const g = guard({ authenticated: false, webAuth: true }, "//evil.example");
+		wireSource(src, hub, g.guard);
+		src.fail();
+		await settle();
+		assert.deepEqual(g.redirects, ["/login?next=%2F"]);
+	});
+
+	it("errors while authenticated, without web auth, or with the server unreachable keep EventSource's own retry", async () => {
+		for (const state of [{ authenticated: true, webAuth: true }, { authenticated: false, webAuth: false }, null]) {
+			const hub = createNotifyHub();
+			const src = fakeSource();
+			const g = guard(state);
+			wireSource(src, hub, g.guard);
+			src.fail();
+			await settle();
+			assert.equal(src.closed, false, JSON.stringify(state));
+			assert.deepEqual(g.redirects, []);
+			assert.equal(g.probes(), 1);
+		}
+	});
+
+	it("a disconnected channel never redirects on a late probe answer", async () => {
+		const hub = createNotifyHub();
+		const src = fakeSource();
+		const g = guard({ authenticated: false, webAuth: true });
+		const disconnect = wireSource(src, hub, g.guard);
+		src.fail();
+		disconnect();
+		await settle();
+		assert.deepEqual(g.redirects, []);
 	});
 });

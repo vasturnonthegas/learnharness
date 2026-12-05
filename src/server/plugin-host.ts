@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { syncFileToBlob } from "./blob-sync.ts";
 import * as path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
@@ -141,6 +142,7 @@ function writeState(filename: string, state: State): void {
 		const fd = fs.openSync(temp, "wx", 0o600);
 		try { fs.writeFileSync(fd, JSON.stringify(state)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 		fs.renameSync(temp, filename);
+		syncFileToBlob(filename);
 	} finally { if (exists(temp)) fs.unlinkSync(temp); }
 }
 function regularFile(root: string, relative: string): string {

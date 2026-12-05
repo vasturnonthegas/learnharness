@@ -17,9 +17,11 @@
  * Extraction abort is idempotent by design (aborting with nothing in
  * flight is success — the blob is gone either way) -> 200.
  */
-import { abortExtraction, abortJob, abortPluginWorkerActivity, abortTurn } from "@/src/server";
+import { abortExtraction, abortJob, abortPluginWorkerActivity, abortTurn, withBlobPersistence } from "@/src/server";
 
-export async function POST(req: Request) {
+export const POST = withBlobPersistence(handlePost);
+
+async function handlePost(req: Request) {
 	let body: unknown;
 	try {
 		body = await req.json();

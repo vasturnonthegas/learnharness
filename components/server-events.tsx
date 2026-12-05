@@ -25,7 +25,7 @@
  * precedent, components/session.ts).
  */
 import { createContext, useContext, useEffect, useMemo, useRef, type ReactNode } from "react";
-import { SERVER_EVENT_TYPES, type ServerEventType, type ServerEvents } from "@/src/core";
+import { SERVER_EVENT_TYPES, safeNextPath, type ServerEventType, type ServerEvents } from "@/src/core";
 
 /** The minimal source surface the provider consumes — EventSource behind
  *  this in production, fakes in tests. */
@@ -33,6 +33,8 @@ export interface NotifySource {
 	close(): void;
 	onOpen(cb: () => void): void;
 	onEvent(name: string, cb: (data: string) => void): void;
+	/** A connection error (EventSource retries on its own afterwards). */
+	onError?(cb: () => void): void;
 }
 
 export function openEventsChannel(): NotifySource {
@@ -45,6 +47,30 @@ export function openEventsChannel(): NotifySource {
 		onEvent: (name, cb) => {
 			es.addEventListener(name, (ev) => cb((ev as MessageEvent).data));
 		},
+		onError: (cb) => {
+			es.onerror = () => cb();
+		},
+	};
+}
+
+/** Cloud web mode: an expired session makes /api/events answer 401, which
+ * EventSource reports only as an error. On error the channel asks
+ * /api/auth/session; when web auth is on and the session is gone, it stops
+ * reconnecting and goes to /login. Injectable for tests. */
+export interface SessionGuard {
+	probe(): Promise<{ authenticated: boolean; webAuth: boolean } | null>;
+	redirect(url: string): void;
+	currentPath(): string;
+}
+
+export function browserSessionGuard(): SessionGuard {
+	return {
+		async probe() {
+			const res = await fetch("/api/auth/session", { cache: "no-store" });
+			return res.ok ? ((await res.json()) as { authenticated: boolean; webAuth: boolean }) : null;
+		},
+		redirect: (url) => window.location.assign(url),
+		currentPath: () => `${window.location.pathname}${window.location.search}`,
 	};
 }
 
@@ -106,10 +132,37 @@ export function createNotifyHub() {
 
 /** Wire one source into a hub — the provider's ENTIRE effect body, factored
  *  out so the wiring is testable without React. Returns the disconnect. */
-export function wireSource(source: NotifySource, hub: ReturnType<typeof createNotifyHub>): () => void {
+export function wireSource(
+	source: NotifySource,
+	hub: ReturnType<typeof createNotifyHub>,
+	guard: SessionGuard = browserSessionGuard(),
+): () => void {
+	let closed = false;
+	let probing = false;
 	for (const name of SERVER_EVENT_TYPES) source.onEvent(name, (raw) => hub.dispatch(name, raw));
 	source.onOpen(() => hub.fireOpen());
-	return () => source.close();
+	source.onError?.(() => {
+		if (closed || probing) return;
+		probing = true;
+		void guard
+			.probe()
+			.then((state) => {
+				if (closed || !state?.webAuth || state.authenticated) return;
+				closed = true;
+				source.close();
+				guard.redirect(`/login?next=${encodeURIComponent(safeNextPath(guard.currentPath()))}`);
+			})
+			.catch(() => {
+				// Server unreachable: EventSource keeps retrying, the next error probes again.
+			})
+			.finally(() => {
+				probing = false;
+			});
+	});
+	return () => {
+		closed = true;
+		source.close();
+	};
 }
 
 // ── the React glue ──────────────────────────────────────────────────────────

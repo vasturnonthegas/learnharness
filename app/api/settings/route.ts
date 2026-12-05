@@ -14,11 +14,13 @@
  * (core/settings-resolution.ts resolveSettings — browser-safe).
  */
 
-import { settingsStore, fileAccessConfigurationError } from "@/src/server";
+import { settingsStore, fileAccessConfigurationError, withBlobPersistence } from "@/src/server";
+
+export const GET = withBlobPersistence(handleGet);
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+async function handleGet() {
 	const fileAccessError = fileAccessConfigurationError();
 	return Response.json({ settings: settingsStore.readSettings(), ...(fileAccessError ? { fileAccessError } : {}) });
 }

@@ -1,5 +1,6 @@
 import { isPluginHostError } from "./plugin-host.ts";
-import { apiRequestRefusal } from "./desktop-access.ts";
+import { apiRequestRefusalAsync } from "./desktop-access.ts";
+import { cloudFeatureRefusal } from "./web-auth.ts";
 import type { PluginFrontendContext, PluginInfo } from "../core/plugins.ts";
 
 /** Thin HTTP adapter, separately injectable so its tests never boot plugins. */
@@ -43,6 +44,8 @@ export function createPluginTransport(deps: { getHost(): Promise<PluginTransport
 			return json(catalog(host));
 		}),
 		setCommunityEnabled: (request: Request) => guarded(async () => {
+			const refused = cloudFeatureRefusal();
+			if (refused) return refused;
 			const body = await objectBody(request);
 			if (typeof body.enabled !== "boolean") throw new InputError("enabled must be a boolean");
 			const host = await deps.getHost();
@@ -75,18 +78,18 @@ export function createPluginTransport(deps: { getHost(): Promise<PluginTransport
  * Preserve the identical mode-aware API policy before ANY params/body/host
  * work, including unsupported methods and framework-style OPTIONS responses. */
 export function createPluginDocumentRoute(transport: Pick<ReturnType<typeof createPluginTransport>, "convertDocument">) {
-	const refusal = (request: Request) => {
-		const error = apiRequestRefusal(request);
-		return error ? json({ error }, 403) : undefined;
+	const refusal = async (request: Request) => {
+		const refused = await apiRequestRefusalAsync(request);
+		return refused ? json({ error: refused.error }, refused.status) : undefined;
 	};
-	const unsupported = (request: Request) => refusal(request) ?? new Response(null, { status: 405 });
+	const unsupported = async (request: Request) => (await refusal(request)) ?? new Response(null, { status: 405 });
 	return {
 		async POST(request: Request, context: { params: Promise<{ id: string }> }) {
-			const denied = refusal(request);
+			const denied = await refusal(request);
 			if (denied) return denied;
 			return transport.convertDocument((await context.params).id, request);
 		},
-		OPTIONS: (request: Request) => refusal(request) ?? new Response(null, { status: 204, headers: { Allow: "OPTIONS, POST" } }),
+		OPTIONS: async (request: Request) => (await refusal(request)) ?? new Response(null, { status: 204, headers: { Allow: "OPTIONS, POST" } }),
 		GET: unsupported, HEAD: unsupported, PUT: unsupported, PATCH: unsupported, DELETE: unsupported,
 	};
 }

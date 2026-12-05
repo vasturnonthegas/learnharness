@@ -76,6 +76,11 @@ export function computeMenuPlacement(
 	contentHeight: number,
 	preferredSide: MenuSide,
 	align: MenuAlign,
+	/** The menu's measured width. When given, the menu is capped to the
+	 *  viewport (minus EDGE each side) and slid horizontally to stay inside
+	 *  it — a wide menu from a trigger near a phone's edge never clips. A
+	 *  menu that already fits keeps its anchored position. */
+	contentWidth?: number,
 ): MenuPlacement {
 	const availDown = viewport.height - EDGE - (rect.bottom + GAP);
 	const availUp = rect.top - GAP - EDGE;
@@ -91,8 +96,17 @@ export function computeMenuPlacement(
 	}
 	const avail = side === "down" ? availDown : availUp;
 	const maxHeight = Math.max(MIN_USABLE, Math.min(CAP_VH * viewport.height, avail));
-	const horizontal: Record<string, number> =
+	let horizontal: Record<string, number> =
 		align === "right" ? { right: viewport.width - rect.right } : { left: rect.left };
+	if (contentWidth !== undefined) {
+		const maxWidth = Math.max(0, viewport.width - 2 * EDGE);
+		const width = Math.min(contentWidth, maxWidth);
+		const anchored = align === "right" ? viewport.width - rect.right : rect.left;
+		const far = viewport.width - EDGE - width; // largest inset keeping the far edge inside
+		const fits = anchored >= 0 && anchored + width <= viewport.width;
+		const inset = fits ? anchored : Math.max(EDGE, Math.min(anchored, far));
+		horizontal = align === "right" ? { right: inset, maxWidth } : { left: inset, maxWidth };
+	}
 	const vertical: Record<string, number> =
 		side === "down" ? { top: rect.bottom + GAP } : { bottom: viewport.height - rect.top + GAP };
 	return { side, style: { ...horizontal, ...vertical }, maxHeight };
@@ -235,6 +249,7 @@ export function MenuShell({
 				menuRef.current.scrollHeight,
 				preferredSide,
 				align,
+				menuRef.current.offsetWidth,
 			);
 			setPlaced(p);
 		};

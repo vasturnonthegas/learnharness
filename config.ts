@@ -1,3 +1,4 @@
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -17,9 +18,15 @@ export const ROOT = path.dirname(fileURLToPath(import.meta.url));
 // Mutable runtime paths are not deployment assets. Turbopack analyzes each
 // path-producing call independently, so derived paths need their own opt-out.
 // Keep ROOT/teacherPrompt traceable: read-only shipped assets still belong.
+// Vercel (VERCEL=1): the deployment is read-only except the function's
+// tmpdir, so unset overrides default there; src/server/blob-sync.ts mirrors
+// the data directory to Vercel Blob.
+const ON_VERCEL = process.env.VERCEL === "1";
 const DATA_ROOT = process.env.LH_DATA_DIR
 	? path.resolve(/* turbopackIgnore: true */ process.env.LH_DATA_DIR)
-	: path.join(/* turbopackIgnore: true */ ROOT, "data");
+	: ON_VERCEL
+		? path.join(/* turbopackIgnore: true */ os.tmpdir(), "learnharness-data")
+		: path.join(/* turbopackIgnore: true */ ROOT, "data");
 
 export const PATHS = {
 	root: ROOT,
@@ -156,4 +163,6 @@ export const THEMES_DIR = path.join(/* turbopackIgnore: true */ DATA_ROOT, "them
  */
 export const AUTH_FILE = process.env.LH_AUTH_FILE
 	? path.resolve(/* turbopackIgnore: true */ process.env.LH_AUTH_FILE)
-	: path.join(/* turbopackIgnore: true */ ROOT, "auth.json");
+	: ON_VERCEL
+		? path.join(/* turbopackIgnore: true */ os.tmpdir(), "learnharness-auth.json")
+		: path.join(/* turbopackIgnore: true */ ROOT, "auth.json");

@@ -9,10 +9,12 @@
  * pinned-engine-key-missing case).
  */
 
-import { searchStatus } from "@/src/server";
+import { searchStatus, withBlobPersistence } from "@/src/server";
+
+export const GET = withBlobPersistence(handleGet);
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+async function handleGet() {
 	return Response.json(searchStatus());
 }

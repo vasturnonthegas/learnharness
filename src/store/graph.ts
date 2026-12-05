@@ -37,6 +37,7 @@ import * as path from "node:path";
 import { LEDGER_FILES, POSITIONS_FILE, SOURCES_FILE } from "../../config.ts";
 import { assertGraphFormat, ensureGraphFormat } from "./graph-format.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
+import { deleteFileFromBlob, syncFileToBlob } from "../server/blob-sync.ts";
 import type {
 	GraphChain,
 	GraphNode,
@@ -55,6 +56,7 @@ function appendLine<T>(file: string, record: T): void {
 	fs.mkdirSync(path.dirname(file), { recursive: true });
 	ensureGraphFormat(); // the lazy format stamp (graph-format.ts)
 	fs.appendFileSync(file, `${JSON.stringify(record)}\n`, "utf-8");
+	syncFileToBlob(file);
 }
 
 function readRawLines(file: string): unknown[] {
@@ -306,6 +308,7 @@ function writeSourceMap(map: Record<string, NotesSource>): void {
 		try {
 			if (fs.existsSync(/* turbopackIgnore: true */ file)) {
 				fs.rmSync(file);
+				deleteFileFromBlob(file);
 				console.info(`[graph-store] purged legacy ledger: ${file}`);
 			}
 		} catch (err) {

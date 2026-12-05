@@ -9,6 +9,8 @@
 import { eventsResponse } from "@/src/server";
 
 export const dynamic = "force-dynamic";
+// The stream is endless; on Vercel it ends at this limit and EventSource reconnects.
+export const maxDuration = 300;
 
 export function GET(): Response {
 	return eventsResponse();

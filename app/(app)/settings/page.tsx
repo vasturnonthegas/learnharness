@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { requireWebPageSession } from "@/src/server";
 
 /**
  * The settings surface graduated into a centered dialog over the app
@@ -6,6 +7,7 @@ import { redirect } from "next/navigation";
  * The URL stays routed but redirects: nothing should land on a dead
  * page; the dialog opens via the sidebar row or mod+,.
  */
-export default function SettingsPage() {
+export default async function SettingsPage() {
+	await requireWebPageSession("/settings");
 	redirect("/chat/new");
 }

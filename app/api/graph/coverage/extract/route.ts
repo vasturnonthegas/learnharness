@@ -15,11 +15,16 @@ import {
 	ExtractionStageUnavailableError,
 	formatExtractionError,
 	getChat,
+	keepAliveAndFlush,
+	withBlobPersistence,
 } from "@/src/server";
+
+export const maxDuration = 300;
+export const POST = withBlobPersistence(handlePost);
 
 export const dynamic = "force-dynamic";
 
-export async function POST(request: Request) {
+async function handlePost(request: Request) {
 	let body: unknown;
 	try {
 		body = await request.json();
@@ -51,11 +56,12 @@ export async function POST(request: Request) {
 		if (started.status === "nothing_uncovered" || started.status === "cancelled") {
 			return Response.json({ started: false }, { status: 200 });
 		}
-		// Fire-and-forget after admission. Coverage now reflects the running
-		// job, or its terminal state if it completed before this response.
-		void started.done.catch((err: unknown) => {
+		// Fire-and-forget after admission. On Vercel, keepAliveAndFlush keeps the
+		// function alive via after() until extraction completes and flushes to Blob.
+		const done = started.done.catch((err: unknown) => {
 			console.error(`[chat ${chatId}] manual extraction failed:`, err);
 		});
+		await keepAliveAndFlush(done);
 		return Response.json({ started: true }, { status: 202 });
 	} catch (err: unknown) {
 		if (err instanceof ModelsNotConfiguredError) {

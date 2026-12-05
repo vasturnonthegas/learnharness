@@ -34,6 +34,7 @@ import { PROMPTS_OVERRIDE_DIR } from "../../config.ts";
 import { isValidSegmentPath } from "../core/prompt-segments.ts";
 import type { PromptOverrideStore } from "../core/ports.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
+import { deleteFileFromBlob } from "../server/blob-sync.ts";
 
 /** Absolute path for an override file (unchecked — validate first). */
 function overrideFileFor(segmentPath: string): string {
@@ -85,5 +86,6 @@ export const promptOverrides: PromptOverrideStore = {
 			// absent already = done
 		}
 		removeLeftoverTemps(overrideFileFor(segmentPath));
+		deleteFileFromBlob(overrideFileFor(segmentPath));
 	},
 };

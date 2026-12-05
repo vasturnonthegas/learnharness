@@ -19,6 +19,12 @@ export interface ThemeBoot {
 	vars: Record<string, string>;
 }
 
+/** Static factory theme without touching disk (used for unauthenticated /login). */
+export function defaultThemeBoot(): ThemeBoot {
+	const theme = resolveTheme(undefined, []);
+	return { appearance: undefined, theme, vars: themeVars(effectiveColors(theme, undefined), theme.mode) };
+}
+
 /** Read the record and selected custom file; resolve the active theme and its vars. */
 export function readThemeBoot(): ThemeBoot {
 	const appearance = readSettings()?.appearance;

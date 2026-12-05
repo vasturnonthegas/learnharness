@@ -5,10 +5,12 @@
  * through Pi's catalog and public calculator. See that module's header for why /api/jobs stays
  * chat-scoped and untouched.
  */
-import { activityFeed } from "@/src/server";
+import { activityFeed, withBlobPersistence } from "@/src/server";
+
+export const GET = withBlobPersistence(handleGet);
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+async function handleGet() {
 	return Response.json(activityFeed());
 }

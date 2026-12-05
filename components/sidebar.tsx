@@ -1,12 +1,16 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import Link from "next/link";
+import { FocusScope } from "@radix-ui/react-focus-scope";
+import { hideOthers } from "aria-hidden";
+import { RemoveScroll } from "react-remove-scroll";
 import { usePathname, useRouter } from "next/navigation";
 import { MenuShell } from "@/components/menu-shell";
 import { DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
-import { DumbbellIcon, FolderPlusIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon } from "lucide-react";
+import { DumbbellIcon, FolderPlusIcon, LogOutIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon } from "lucide-react";
 import { ActivitySection } from "@/components/activity-dock";
 import { CoverageMenuBlock } from "@/components/extraction-coverage";
 import { LhMark } from "@/components/lh-mark";
@@ -31,14 +35,22 @@ import { PluginWidgets } from "@/components/plugins";
 import { PluginSidebarActions } from "@/components/plugin-chrome";
 import { HostContentRootContext, HostRouteLifetimeProvider } from "@/components/host-content-root";
 import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
-import { InteractionLayersProvider, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
+import {
+	InteractionLayersProvider, isInteractionElementVisible, useInteractionLayer, useInteractionLayers, useOptionalInteractionLayers,
+	type CloseOutcome, type CloseReason,
+} from "@/components/interaction-layers";
+import { useBackdropDismiss } from "@/components/backdrop-dismiss";
 import { StartupMessage, type StartupMessageOffer } from "@/components/startup-message";
 
 /**
- * Toggleable sidebar — NOT a modal drawer: no backdrop, no focus theft. It
- * sits inline next to the content and can stay open while working in a
- * session. Open state persists across pages (provider lives in the root
+ * Toggleable sidebar — NOT a modal drawer on desktop: no backdrop, no focus
+ * theft. It sits inline next to the content and can stay open while working
+ * in a session. Open state persists across pages (provider lives in the root
  * layout) and across reloads (localStorage).
+ *
+ * Below 768px (MOBILE_SIDEBAR_QUERY) the SAME element becomes a slide-over
+ * drawer and, while open, a modal interaction layer (SidebarDrawerFrame):
+ * focus moves in, Escape/backdrop close it, focus returns to its opener.
  */
 
 const STORAGE_KEY = "lh:sidebar-open";
@@ -65,7 +77,9 @@ import { FilePathDropZone } from "@/components/file-path-drop-zone";
 const SIDEBAR_AUTOCLOSE = 928;
 
 // Module scope, guarded for SSR (the server has no navigator).
-const IS_ELECTRON = typeof navigator !== "undefined" && navigator.userAgent.includes("Electron");
+function isElectron(): boolean {
+	return typeof navigator !== "undefined" && navigator.userAgent.includes("Electron");
+}
 
 declare global {
 	interface Window {
@@ -104,16 +118,52 @@ declare global {
 	}
 }
 
-const SidebarContext = createContext<{ open: boolean; toggle: () => void }>({
+interface SidebarContextValue {
+	open: boolean;
+	toggle: () => void;
+	mobile: boolean;
+	webAuth: boolean;
+	/** Mobile drawer only: close it (a selection was made). No-op on desktop. */
+	closeDrawer: () => void;
+	/** Mobile drawer only: close it synchronously and move focus to the
+	 *  visible header toggle, so a dialog opened next returns focus there. */
+	closeDrawerForDialog: () => void;
+	/** Callback ref for header toggles (focus target after the drawer yields). */
+	registerToggle: (element: HTMLElement | null) => void | (() => void);
+	/** The visible header toggle, if any. */
+	findToggle: () => HTMLElement | null;
+	/** Set by the drawer: true while another modal owns the screen, so a
+	 *  shortcut cannot open the mobile drawer underneath it. */
+	openBlockedRef: { current: (() => boolean) | null };
+}
+
+const SidebarContext = createContext<SidebarContextValue>({
 	open: false,
 	toggle: () => {},
+	mobile: false,
+	webAuth: false,
+	closeDrawer: () => {},
+	closeDrawerForDialog: () => {},
+	registerToggle: () => {},
+	findToggle: () => null,
+	openBlockedRef: { current: null },
 });
 
 export function useSidebar() {
 	return useContext(SidebarContext);
 }
 
-export function SidebarProvider({ children }: { children: React.ReactNode }) {
+/** Phones: the sidebar becomes a slide-over drawer below 768px. */
+export const MOBILE_SIDEBAR_QUERY = "(max-width: 767px)";
+
+/** The open state applied after mount. Mobile always starts closed and never
+ * reads the desktop preference; desktop defaults to open on first run. */
+export function initialSidebarOpen({ mobile, stored }: { mobile: boolean; stored: string | null }): boolean {
+	if (mobile) return false;
+	return stored === null ? true : stored === "1";
+}
+
+export function SidebarProvider({ children, webAuth = false }: { children: React.ReactNode; webAuth?: boolean }) {
 	useEffect(() => {
 		const bridge = window.lh?.chatgpt;
 		if (!bridge) return;
@@ -128,14 +178,44 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	const [open, setOpen] = useState(false);
 	const [narrow, setNarrow] = useState(false);
 	const [mounted, setMounted] = useState(false);
+	const [mobile, setMobile] = useState(false);
+	const pathname = usePathname();
+	const openRef = useRef(open);
+	openRef.current = open;
+	const mobileRef = useRef(mobile);
+	mobileRef.current = mobile;
+	const openBlockedRef = useRef<(() => boolean) | null>(null);
+	const togglesRef = useRef(new Set<HTMLElement>());
+	const registerToggle = useCallback((element: HTMLElement | null) => {
+		if (!element) return;
+		const toggles = togglesRef.current;
+		toggles.add(element);
+		return () => { toggles.delete(element); };
+	}, []);
+	// Electron narrow windows are not a drawer (toggle keeps expandWindow()).
+	const closeDrawer = useCallback(() => {
+		if (mobileRef.current && !isElectron()) setOpen(false);
+	}, []);
+	const findToggle = useCallback(() => {
+		for (const element of togglesRef.current) if (isInteractionElementVisible(element)) return element;
+		return null;
+	}, []);
+	const closeDrawerForDialog = useCallback(() => {
+		if (!mobileRef.current || isElectron() || !openRef.current) return;
+		// Commit the close first: the header toggle becomes visible and the
+		// drawer inert, so the dialog records the toggle as its opener.
+		flushSync(() => setOpen(false));
+		findToggle()?.focus({ preventScroll: true });
+	}, [findToggle]);
 
 	useEffect(() => {
+		const electron = isElectron();
 		// Electron shell detection (merged chrome, 2026-09-17): keys the
 		// .lh-electron CSS (app/globals.css) that turns the header bands
 		// into the window's drag surface. Post-mount only — server HTML
 		// and first client render must agree (no hydration mismatch),
 		// and in the plain browser the class never appears.
-		if (IS_ELECTRON) {
+		if (electron) {
 			document.documentElement.classList.add("lh-electron");
 			document.documentElement.dataset.lhPlatform = window.lh?.platform ?? "";
 		}
@@ -150,19 +230,38 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 		const off = window.lh?.onZoom?.(setZoomVar);
 		void window.lh?.getZoom?.().then(setZoomVar);
 
-		const stored = localStorage.getItem(STORAGE_KEY);
-		// Default: open (first run introduces the sidebar).
-		setOpen(stored === null ? true : stored === "1");
+		// Default: open (first run introduces the sidebar); phones start closed.
+		// Electron owns narrow windows via SIDEBAR_AUTOCLOSE + expandWindow(),
+		// so it never enters mobile drawer mode or resets open across 768px.
+		const query = !electron ? window.matchMedia?.(MOBILE_SIDEBAR_QUERY) : undefined;
+		const isMobile = query?.matches ?? false;
+		setMobile(isMobile);
+		setOpen(initialSidebarOpen({ mobile: isMobile, stored: localStorage.getItem(STORAGE_KEY) }));
 		setMounted(true);
-		return () => off?.();
+		// Crossing the breakpoint: entering mobile closes the drawer; leaving
+		// it restores the desktop preference.
+		const onChange = (event: MediaQueryListEvent) => {
+			setMobile(event.matches);
+			setOpen(initialSidebarOpen({ mobile: event.matches, stored: localStorage.getItem(STORAGE_KEY) }));
+		};
+		query?.addEventListener?.("change", onChange);
+		return () => {
+			off?.();
+			query?.removeEventListener?.("change", onChange);
+		};
 	}, []);
+
+	// Mobile: the drawer closes on every navigation.
+	useEffect(() => {
+		if (mobile) setOpen(false);
+	}, [pathname, mobile]);
 
 	// Narrow-window auto-close/auto-restore (see SIDEBAR_AUTOCLOSE note):
 	// fires only on actual resizes — a boolean compare, no layout work.
 	// Both this and the mount effect land before the first paint, so a
 	// narrow window never flashes the open sidebar on load.
 	useEffect(() => {
-		if (!IS_ELECTRON) return; // plain-browser tabs open freely
+		if (!isElectron()) return; // plain-browser tabs open freely
 		const onResize = () => setNarrow(window.innerWidth < SIDEBAR_AUTOCLOSE);
 		onResize();
 		window.addEventListener("resize", onResize);
@@ -170,13 +269,20 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	}, []);
 
 	const toggle = useCallback(() => {
+		// Mobile: a drawer, never persisted as the desktop preference. Electron
+		// narrow windows keep their expandWindow() behavior instead.
+		if (mobile && !isElectron()) {
+			if (!open && openBlockedRef.current?.()) return;
+			setOpen((v) => !v);
+			return;
+		}
 		// Opening while narrow (auto-closed, or the user's own closed-at-
 		// narrow): ask the shell to widen to the threshold — the resize
 		// listener flips `narrow` and the sidebar appears. The preference
 		// persists like any other open, so a restart at a narrow width
 		// still auto-restores when widened.
-		if (narrow && !open) {
-			localStorage.setItem(STORAGE_KEY, "0");
+		if (narrow) {
+			localStorage.setItem(STORAGE_KEY, "1");
 			setOpen(true);
 			window.lh?.expandWindow();
 			return;
@@ -185,7 +291,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 			localStorage.setItem(STORAGE_KEY, v ? "0" : "1");
 			return !v;
 		});
-	}, [narrow, open]);
+	}, [narrow, open, mobile]);
 
 	// ⌘B: the global shortcut dispatches kbdEventForAction("toggle-sidebar")
 	// and the context answers on exactly that name — the shared spelling
@@ -201,7 +307,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	}, [toggle]);
 
 	return (
-		<SidebarContext.Provider value={{ open: open && !narrow, toggle }}>
+		<SidebarContext.Provider value={{ open: open && !narrow, toggle, mobile, webAuth, closeDrawer, closeDrawerForDialog, registerToggle, findToggle, openBlockedRef }}>
 			{/* transitions gated on mount: no slide-in flash on page load */}
 			<div className={cn("flex h-dvh", mounted && "[&_.sidebar-motion]:transition-[width,margin,opacity]")}>{children}</div>
 		</SidebarContext.Provider>
@@ -221,23 +327,24 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
  *  The icon fades with the slot and is clipped by it as it collapses —
  *  no popping in either direction. */
 export function SidebarToggle() {
-	const { open, toggle } = useSidebar();
+	const { open, toggle, registerToggle } = useSidebar();
 	return (
 		<span
 			className={cn(
-				"sidebar-motion lh-no-drag relative flex h-9 shrink-0 overflow-hidden duration-200",
-				open ? "w-0 -mr-3" : "w-9 mr-0 lh-closed-toggle",
+				"sidebar-motion lh-no-drag relative flex h-9 shrink-0 overflow-hidden duration-200 max-md:h-11",
+				open ? "w-0 -mr-3" : "w-9 mr-0 lh-closed-toggle max-md:w-11",
 			)}
 		>
 			<Hint label="Open sidebar" action="toggle-sidebar">
 			<Button
+				ref={registerToggle}
 				variant="ghost"
 				size="icon"
 				aria-label="Open sidebar"
 				aria-hidden={open}
 				tabIndex={open ? -1 : 0}
 				onClick={toggle}
-				className={cn("sidebar-motion duration-200", open ? "pointer-events-none opacity-0" : "opacity-100")}
+				className={cn("sidebar-motion touch-target duration-200", open ? "pointer-events-none opacity-0" : "opacity-100")}
 			>
 				{/* Owner, round 6: size-4, SAME as the close glyph — the toggle
 				    must not grow when the sidebar is closed (it did: size-5 here).
@@ -421,7 +528,14 @@ const KIND_FILTER_KEY = "lh:session-kind-filter";
 function SessionsSidebar() {
 	const { appearance: { compactSessionList } } = useAppearance();
 	const interactions = useInteractionLayers();
-	const { open, toggle } = useSidebar();
+	const { open, toggle, mobile, webAuth, closeDrawer, findToggle, openBlockedRef } = useSidebar();
+	const drawerLayerId = useId();
+	const closeButtonRef = useRef<HTMLButtonElement>(null);
+	// A shortcut must not open the mobile drawer under another modal.
+	useEffect(() => {
+		openBlockedRef.current = () => interactions.getActiveModal() !== null;
+		return () => { openBlockedRef.current = null; };
+	}, [interactions, openBlockedRef]);
 	const [chats, setChats] = useState<ChatListItem[] | null>(null);
 	const [query, setQuery] = useState("");
 	const [kindFilter, setKindFilter] = useState<SessionKindFilter>("all");
@@ -442,8 +556,9 @@ function SessionsSidebar() {
 	   message is sent (and that message becomes its title). Search: a
 	   client-side filter over the poll snapshot — no server round trip. */
 	const newSession = useCallback(() => {
+		closeDrawer();
 		router.push("/chat/new");
-	}, [router]);
+	}, [router, closeDrawer]);
 
 	/* FUZZY (owner round 8, 2026-10-05): subsequence match ranked by
 	 * fuzzyScore — prefix beats word-boundary beats scattered. FOLDERS
@@ -663,7 +778,8 @@ function SessionsSidebar() {
 
 	useEffect(() => {
 		const onFocusSearch = () => {
-			if (interactions.getActiveModal() || interactions.getTopLayer()?.kind === "popup") return;
+			const modal = interactions.getActiveModal();
+			if ((modal && modal.id !== drawerLayerId) || interactions.getTopLayer()?.kind === "popup") return;
 			if (!open) toggle();
 			// A clipped (overflow-hidden) input still focuses — the sidebar's
 			// slide-in doesn't gate the keystroke.
@@ -671,7 +787,7 @@ function SessionsSidebar() {
 		};
 		window.addEventListener("lh:kbd-sessions-search", onFocusSearch);
 		return () => window.removeEventListener("lh:kbd-sessions-search", onFocusSearch);
-	}, [open, toggle, interactions]);
+	}, [open, toggle, interactions, drawerLayerId]);
 
 	// Keep the kbd-selected row in view.
 	const kbdId = kbdIndex === null ? null : shown?.[kbdIndex]?.id ?? null;
@@ -778,6 +894,7 @@ function SessionsSidebar() {
 							kbdSelected={kbdId === c.id}
 							onOpen={() => {
 								setKbdIndex(null);
+								closeDrawer();
 								router.push(`/chat/${c.id}`);
 							}}
 							onContextMenu={(e) => openContext(e, c)}
@@ -824,11 +941,30 @@ function SessionsSidebar() {
 	});
 
 	return (
-		<aside
-			className={cn("sidebar-motion shrink-0 overflow-hidden duration-200", open ? "w-72" : "w-0")}
-			aria-hidden={!open}
+		// Mobile: a slide-over modal drawer above the page (SidebarDrawerFrame);
+		// desktop: the same element inline, never modal.
+		<SidebarDrawerFrame
+			layerId={drawerLayerId}
+			open={open}
+			mobile={mobile}
+			onClose={() => { closeDrawer(); return "closed"; }}
+			initialFocusRef={closeButtonRef}
+			returnFocusFallback={findToggle}
+			// Any link chosen in the drawer (Home, activity rows) closes it,
+			// including one to the current path.
+			onClickCapture={(e) => {
+				if (e.target instanceof Element && e.target.closest("a[href]")) closeDrawer();
+			}}
+			className={cn(
+				"sidebar-motion shrink-0 overflow-hidden duration-200",
+				mobile && "fixed inset-y-0 left-0 z-50 shadow-xl",
+				open ? "w-72" : "w-0",
+			)}
 		>
-			<div className="flex h-full w-72 flex-col border-r bg-background">
+			{/* Short mobile landscape (<768 wide, <=520 tall): the whole column
+			    scrolls so the footer (Sign out) stays reachable; the session list
+			    takes its natural height there instead of collapsing to 0. */}
+			<div className="flex h-full w-72 flex-col border-r bg-background max-md:[@media(max-height:520px)]:overflow-y-auto max-md:[@media(max-height:520px)]:overscroll-contain">
 				{/* LH wordmark — the owner's header; close toggle sits at the edge.
 				    Merged chrome (2026-09-17): in Electron this band is the
 				    window's drag surface and starts after the traffic lights
@@ -859,11 +995,12 @@ function SessionsSidebar() {
 					</Hint>
 					<Hint label="Close sidebar" action="toggle-sidebar">
 						<Button
+							ref={closeButtonRef}
 							variant="ghost"
 							size="icon"
 							aria-label="Close sidebar"
 							onClick={toggle}
-							className="lh-no-drag"
+							className="lh-no-drag touch-target"
 						>
 							<PanelLeftCloseIcon className="size-4" />
 						</Button>
@@ -887,7 +1024,7 @@ function SessionsSidebar() {
 						type="button"
 						data-testid="new-session-practice"
 						title="Practice"
-						onClick={() => router.push("/chat/new?mode=practice")}
+						onClick={() => { closeDrawer(); router.push("/chat/new?mode=practice"); }}
 						className="flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 					>
 						<DumbbellIcon className="size-3 shrink-0" />
@@ -945,6 +1082,7 @@ function SessionsSidebar() {
 									const target = shown![kbdIndex !== null && kbdIndex < n ? kbdIndex : 0];
 									if (!target) return;
 									e.preventDefault();
+									closeDrawer();
 									router.push(`/chat/${target.id}`);
 									setKbdIndex(null);
 									e.currentTarget.blur();
@@ -1009,7 +1147,7 @@ function SessionsSidebar() {
 
 				{/* The bar overlays the rows (owner polish round): rules and
 				    highlights run to the edge; it shows while scrolling/hovering. */}
-				<OverlayScrollArea scrollRef={listRef} data-testid="session-list" className="flex flex-col" {...folderDrop.containerProps}>
+				<OverlayScrollArea scrollRef={listRef} data-testid="session-list" className="flex flex-col" areaClassName="max-md:[@media(max-height:520px)]:flex-none" {...folderDrop.containerProps}>
 					{(creatingFolder?.parentId === null || (rows !== null && rows.length > 0)) && (
 						<div data-testid="session-rows">
 							{creatingFolder?.parentId === null && (
@@ -1044,18 +1182,21 @@ function SessionsSidebar() {
 					{/* Settings entry (settings-app wave): same row language as
 					    New session — quiet, bottom-pinned, opens the centered
 					    dialog (also mod+, in the keyboard registry). */}
-					<div className="px-3 pb-3 pt-1">
+					<div className="px-3 pb-safe-3 pt-1">
 						<Hint label="Settings" action="open-settings" side="right">
 							<button
 								type="button"
+								// The mobile drawer closes (focus → header toggle) in
+								// SettingsDialogProvider's onBeforeOpen (AppShell).
 								onClick={() => openSettings()}
 								data-testid="settings-entry"
-								className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+								className="touch-target flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 							>
 								<SettingsIcon className="size-3" />
 								Settings
 							</button>
 						</Hint>
+						<SidebarSignOut webAuth={webAuth} />
 					</div>
 				</div>
 
@@ -1189,7 +1330,161 @@ function SessionsSidebar() {
 					}}
 					onDeleted={onFolderDeleted}
 				/>
-			</aside>
+		</SidebarDrawerFrame>
+	);
+}
+
+/** The mobile drawer's backdrop: a scrim, not a control (never a tab stop —
+ *  the drawer's own Close button and Escape are the keyboard routes). The
+ *  shared backdrop gesture dismisses it. */
+export function SidebarBackdrop({ visible, ...gesture }: { visible: boolean } & Partial<ReturnType<typeof useBackdropDismiss>>) {
+	if (!visible) return null;
+	return (
+		<div
+			aria-hidden="true"
+			data-testid="sidebar-backdrop"
+			{...gesture}
+			className="fixed inset-0 z-40 bg-black/40"
+		/>
+	);
+}
+
+/**
+ * The sidebar's one <aside>, the same element on both breakpoints (no
+ * remount: session list, search and async state survive a resize).
+ * Closed = inert. Mobile + open = a modal interaction layer reusing the
+ * HostDialog machinery: FocusScope trap, hideOthers, RemoveScroll, the
+ * shared backdrop gesture, requestClose for Escape/backdrop, and
+ * restoreFocus to the opener (else the fallback) on close. Its popup
+ * menus portal into the drawer (getPortalContainer → the modal root).
+ * Desktop never registers a layer, traps, or takes focus.
+ */
+export function SidebarDrawerFrame({
+	layerId,
+	open,
+	mobile,
+	onClose,
+	initialFocusRef,
+	returnFocusFallback,
+	onClickCapture,
+	className,
+	children,
+}: {
+	layerId?: string;
+	open: boolean;
+	mobile: boolean;
+	onClose: (reason: CloseReason) => CloseOutcome | void;
+	/** Focus on open (default: the drawer itself). */
+	initialFocusRef?: RefObject<HTMLElement | null>;
+	/** Focus on close when the opener is no longer eligible. */
+	returnFocusFallback?: () => HTMLElement | null;
+	onClickCapture?: React.MouseEventHandler<HTMLElement>;
+	className?: string;
+	children: React.ReactNode;
+}) {
+	const controller = useInteractionLayers();
+	const drawerRef = useRef<HTMLElement>(null);
+	const modal = mobile && open;
+	const focusInitial = useCallback(() => {
+		const root = drawerRef.current;
+		if (!root || controller.getActiveModal()?.rootRef.current !== root) return;
+		const explicit = initialFocusRef?.current ?? null;
+		(controller.isElementEligible(explicit) ? explicit! : root).focus({ preventScroll: true });
+	}, [controller, initialFocusRef]);
+	const layer = useInteractionLayer({ id: layerId, kind: "modal", enabled: modal, ownerId: null, rootRef: drawerRef, onClose, focusInitial });
+	const isolated = modal && layer.active;
+	const backdropGesture = useBackdropDismiss(() => {
+		if (controller.isLayerEligible(layer.id)) controller.requestClose(layer.id, "backdrop");
+	});
+
+	// Declared AFTER the registration hook: on close its cleanup runs first,
+	// so the generation read below is the post-unregister one (HostDialog's order).
+	const openerRef = useRef<HTMLElement | null>(null);
+	const focusedRef = useRef(false);
+	const authorityRef = useRef({ active: false, order: 0 });
+	const fallbackRef = useRef(returnFocusFallback);
+	useLayoutEffect(() => {
+		authorityRef.current = { active: layer.active, order: layer.order };
+		fallbackRef.current = returnFocusFallback;
+	});
+	useLayoutEffect(() => {
+		if (!modal) return;
+		const active = document.activeElement;
+		openerRef.current = active instanceof HTMLElement ? active : null;
+		return () => {
+			focusedRef.current = false;
+			// A newer modal above (a dialog opened over the drawer) owns focus
+			// return; only a foreground drawer restores.
+			const authority = authorityRef.current;
+			if (!authority.active || (controller.getActiveModal()?.order ?? 0) > authority.order) return;
+			const generation = controller.getGeneration();
+			const focusRevision = controller.getFocusRevision();
+			const opener = openerRef.current;
+			setTimeout(() => {
+				const fallback = fallbackRef.current?.() ?? undefined;
+				controller.restoreFocus(opener, generation, focusRevision, undefined, fallback);
+			}, 0);
+		};
+	}, [modal, controller]);
+	useLayoutEffect(() => {
+		if (!isolated || !drawerRef.current) return;
+		return hideOthers(drawerRef.current);
+	}, [isolated]);
+	useLayoutEffect(() => {
+		if (!isolated || focusedRef.current) return;
+		focusedRef.current = true;
+		if (!drawerRef.current?.contains(document.activeElement)) focusInitial();
+	}, [isolated, focusInitial]);
+
+	return (
+		<>
+			<SidebarBackdrop visible={modal} {...backdropGesture} />
+			<RemoveScroll enabled={isolated} forwardProps>
+				<FocusScope asChild loop={false} trapped={isolated}
+					onMountAutoFocus={event => { event.preventDefault(); }}
+					onUnmountAutoFocus={event => { event.preventDefault(); }}>
+					<aside
+						ref={drawerRef}
+						className={className}
+						aria-hidden={!open}
+						inert={!open}
+						role={modal ? "dialog" : undefined}
+						aria-modal={isolated || undefined}
+						aria-label={modal ? "Sidebar" : undefined}
+						// FocusScope's container tabIndex only while modal: a desktop
+						// click on empty sidebar space must not take focus.
+						tabIndex={modal ? -1 : undefined}
+						data-interaction-layer={modal ? layer.id : undefined}
+						onClickCapture={onClickCapture}
+					>
+						{children}
+					</aside>
+				</FocusScope>
+			</RemoveScroll>
+		</>
+	);
+}
+
+/** Cloud web mode only: end the owner session, then go to the login page. */
+export function SidebarSignOut({ webAuth }: { webAuth: boolean }) {
+	const [busy, setBusy] = useState(false);
+	if (!webAuth) return null;
+	return (
+		<button
+			type="button"
+			data-testid="sign-out"
+			disabled={busy}
+			onClick={() => {
+				setBusy(true);
+				void fetch("/api/auth/logout", { method: "POST" })
+					.catch(() => undefined)
+					.finally(() => window.location.assign("/login"));
+			}}
+			className="flex min-h-11 w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-60"
+		>
+			<LogOutIcon className="size-3" />
+			Sign out
+		</button>
 	);
 }
 
@@ -1197,10 +1492,13 @@ function SessionsSidebar() {
 export function AppShell({ children }: { children: React.ReactNode }) {
 	const [contentRoot, setContentRoot] = useState<HTMLElement | null>(null);
 	const pathname = usePathname();
+	// Settings never stacks over the mobile drawer: it closes first and
+	// focus moves to the header toggle, which Settings then returns to.
+	const { closeDrawerForDialog } = useSidebar();
 	return (
 		<HostRouteLifetimeProvider pathname={pathname}>
 		<HostContentRootContext.Provider value={contentRoot}>
-			<InteractionLayersProvider><SettingsDialogProvider>
+			<InteractionLayersProvider><SettingsDialogProvider onBeforeOpen={closeDrawerForDialog}>
 				<SessionsSidebar />
 				<FilePathDropZone className="relative isolate min-w-0 flex-1" onContentRoot={setContentRoot}>{children}</FilePathDropZone>
 				{/* The single document-level keydown listener (keyboard wave A) —

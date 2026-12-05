@@ -5,6 +5,25 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* Phones (viewport-fit=cover, app/layout.tsx): bottom bands keep their
+   usual padding plus the home-indicator inset (0 everywhere else). */
+@utility pb-safe-3 {
+	padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+}
+@utility pb-safe-4 {
+	padding-bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
+}
+@utility pb-safe-5 {
+	padding-bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px));
+}
+/* Mobile tap targets: at least 44px on narrow viewports, unchanged on desktop. */
+@utility touch-target {
+	@media (max-width: 767px) {
+		min-width: 44px;
+		min-height: 44px;
+	}
+}
+
 /*
  * THE SKIN — wave 5. Design tokens, the single place to restyle the app.
  *

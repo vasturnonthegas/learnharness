@@ -16,11 +16,13 @@
  * PUT/DELETE /api/settings/prompts/[...segment].
  */
 
-import { effectivePromptSegments, readSettingsRecord } from "@/src/server";
+import { effectivePromptSegments, readSettingsRecord, withBlobPersistence } from "@/src/server";
+
+export const GET = withBlobPersistence(handleGet);
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+async function handleGet() {
 	const switches = readSettingsRecord()?.agent?.prompts ?? {};
 	return Response.json({
 		prober: effectivePromptSegments("prober", switches),

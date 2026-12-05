@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { syncFileToBlob } from "../server/blob-sync.ts";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { PluginTaskRecordStore } from "../core/ports.ts";
@@ -105,6 +106,7 @@ export function createPluginTaskRecordStore(directory: string): PluginTaskRecord
 				descriptor = fs.openSync(temp, "wx", 0o600);
 				fs.writeFileSync(descriptor, data, "utf8"); fs.fsyncSync(descriptor); fs.closeSync(descriptor); descriptor = undefined;
 				fs.renameSync(temp, file);
+				syncFileToBlob(file);
 				if (process.platform !== "win32") {
 					const dir = fs.openSync(root, "r"); try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
 				}

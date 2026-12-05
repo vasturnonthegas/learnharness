@@ -1,7 +1,9 @@
-import { pluginTransport } from "@/src/server";
+import { pluginTransport, withBlobPersistence } from "@/src/server";
+
+export const POST = withBlobPersistence(handlePost);
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
+async function handlePost(request: Request, context: { params: Promise<{ id: string }> }) {
 	return pluginTransport.call((await context.params).id, request);
 }

@@ -14,7 +14,7 @@ import React from "react";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { SessionRow, timeAgo } from "../components/sidebar.tsx";
+import { initialSidebarOpen, MOBILE_SIDEBAR_QUERY, SessionRow, SidebarBackdrop, SidebarSignOut, timeAgo } from "../components/sidebar.tsx";
 import type { ChatListItem } from "../src/core/index.ts";
 
 function item(overrides: Partial<ChatListItem>): ChatListItem {
@@ -175,5 +175,36 @@ describe("SessionRow practice badge (practice sessions, 2026-10-04)", () => {
 	it("a practice row with a posed problem says the problem is waiting", () => {
 		const html = render(item({ kind: "practice", pendingProblem: true }));
 		assert.match(html, /Problem waiting ·/);
+	});
+});
+
+describe("mobile sidebar (cloud web mode, phones)", () => {
+	it("the drawer breakpoint is below 768px", () => {
+		assert.equal(MOBILE_SIDEBAR_QUERY, "(max-width: 767px)");
+	});
+
+	it("mobile starts closed whatever the desktop preference says; desktop keeps its default", () => {
+		for (const stored of [null, "1", "0"]) assert.equal(initialSidebarOpen({ mobile: true, stored }), false, String(stored));
+		assert.equal(initialSidebarOpen({ mobile: false, stored: null }), true, "first run introduces the sidebar");
+		assert.equal(initialSidebarOpen({ mobile: false, stored: "1" }), true);
+		assert.equal(initialSidebarOpen({ mobile: false, stored: "0" }), false);
+	});
+
+	it("the backdrop renders only while the drawer is open, as a hidden full-screen scrim under it (not a tab stop)", () => {
+		assert.equal(renderToStaticMarkup(<SidebarBackdrop visible={false} />), "");
+		const html = renderToStaticMarkup(<SidebarBackdrop visible />);
+		assert.doesNotMatch(html, /<button|tabindex/i, "Close button and Escape are the keyboard routes");
+		assert.match(html, /aria-hidden="true"/);
+		assert.match(html, /\bfixed\b/);
+		assert.match(html, /\binset-0\b/);
+		assert.match(html, /\bz-40\b/, "below the z-50 drawer");
+	});
+
+	it("Sign out appears only with web auth, with a 44px tap target", () => {
+		assert.equal(renderToStaticMarkup(<SidebarSignOut webAuth={false} />), "");
+		const html = renderToStaticMarkup(<SidebarSignOut webAuth />);
+		assert.match(html, /data-testid="sign-out"/);
+		assert.match(html, /Sign out/);
+		assert.match(html, /\bmin-h-11\b/);
 	});
 });

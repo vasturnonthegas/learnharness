@@ -24,5 +24,10 @@ export function externalCliEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Pro
 	// (same rule as the browser-service helper's spawn env).
 	delete result.LH_DESKTOP_API_SECRET;
 	delete result.LH_DESKTOP_SERVER;
+	// Cloud web mode secrets: the session key, the passphrase hash and the storage tokens.
+	delete result.LH_SESSION_SECRET;
+	delete result.LH_AUTH_PASSWORD_HASH;
+	delete result.BLOB_READ_WRITE_TOKEN;
+	delete result.UPSTASH_REDIS_REST_TOKEN;
 	return result;
 }

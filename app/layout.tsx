@@ -1,15 +1,10 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { JetBrains_Mono, Source_Sans_3 } from "next/font/google";
 import { connection } from "next/server";
 import "katex/dist/katex.min.css";
 import "./globals.css";
-import { AppShell, SidebarProvider } from "@/components/sidebar";
-import { ActivityProvider } from "@/components/activity-dock";
-import { ServerEventsProvider } from "@/components/server-events";
 import { AppearanceProvider } from "@/components/settings/appearance";
-import UpdateBanner from "@/components/update-banner";
-import { PluginsProvider } from "@/components/plugins";
-import { readThemeBoot } from "@/src/server";
+import { defaultThemeBoot, ensureBlobHydrated, hasWebPageSession, readThemeBoot } from "@/src/server";
 
 // Chrome = JetBrains Mono, teaching prose = Source Sans 3, titles = CMU
 // Serif (the bundled lh-cmu @font-face in globals.css — no CDN).
@@ -21,13 +16,28 @@ export const metadata: Metadata = {
 	description: "A teacher agent with a memory — sessions, quizzes, and a knowledge graph of what you know.",
 };
 
+// Phones: device width, and edge-to-edge under notches (safe-area insets
+// are padded where it matters — the composer and the sidebar footer).
+export const viewport: Viewport = {
+	width: "device-width",
+	initialScale: 1,
+	viewportFit: "cover",
+};
+
+/** The minimal root: html/body, fonts and the theme. The app shell lives in
+ * app/(app)/layout.tsx so /login (app/(auth)) renders without it. */
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
 	// The theme is server-rendered — its class AND its color variables —
 	// so no first frame ever shows the wrong theme. connection(): the
 	// record and the theme files are per-machine disk state — without it a
 	// prerendered route (settings) would bake the BUILD machine's record.
 	await connection();
-	const { appearance, theme, vars } = readThemeBoot();
+	// Vercel: the settings record and custom themes live in Blob. Skip on
+	// unauthenticated requests (/login) so anonymous visits never hit Blob
+	// or leak a warm instance's saved theme.
+	const authed = await hasWebPageSession();
+	if (authed) await ensureBlobHydrated();
+	const { appearance, theme, vars } = authed ? readThemeBoot() : defaultThemeBoot();
 	return (
 		<html
 			lang="en"
@@ -36,22 +46,10 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 			suppressHydrationWarning
 		>
 			<body className="min-h-dvh antialiased">
-			{/* The notification channel rides OUTSIDE everything: sidebar, dock,
-				 and pages all subscribe as the polls retire (push S3, 2026-10-02). */}
-			<ServerEventsProvider>
-				<PluginsProvider>
-					<AppearanceProvider initialAppearance={appearance} initialTheme={theme}>
-						<SidebarProvider>
-							<ActivityProvider>
-								<AppShell>{children}</AppShell>
-							</ActivityProvider>
-						</SidebarProvider>
-					</AppearanceProvider>
-				</PluginsProvider>
-			</ServerEventsProvider>
-			{/* Auto-update banner (Wave C): fixed card, Electron-only pushes. */}
-			<UpdateBanner />
-		</body>
+				<AppearanceProvider initialAppearance={appearance} initialTheme={theme} loadCustomThemes={authed}>
+					{children}
+				</AppearanceProvider>
+			</body>
 		</html>
 	);
 }

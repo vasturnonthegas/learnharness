@@ -31,6 +31,7 @@
 import fs from "node:fs"; // default import on purpose: tests patch fs.renameSync on this object, namespace imports would not see it
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { syncFileToBlob } from "../server/blob-sync.ts"; // no-op unless Vercel Blob sync is active
 
 const TEMP_MARKER = ".tmp-";
 const RENAME_RETRY_MS = 100;
@@ -51,7 +52,10 @@ export function writeFileAtomicSync(file: string, text: string, options?: { mode
 			fs.closeSync(fd);
 		}
 		// `file` goes to renameSync exactly as given: test fault hooks match on it.
-		if (renameRetryingSync(tmp, file, options?.allowInPlaceFallback ?? false)) return;
+		if (renameRetryingSync(tmp, file, options?.allowInPlaceFallback ?? false)) {
+			syncFileToBlob(file);
+			return;
+		}
 		target = fs.openSync(file, "w"); // held past the retry: save in place, as before #403
 	} catch (error) {
 		removeTemp(tmp); // the target was not touched
@@ -64,6 +68,7 @@ export function writeFileAtomicSync(file: string, text: string, options?: { mode
 	}
 	console.warn(`[store] ${file} is held open by another program; saved it in place`);
 	removeTemp(tmp);
+	syncFileToBlob(file);
 }
 
 /** Delete temp files that crashes left beside `file`. Call it after deleting `file`,
