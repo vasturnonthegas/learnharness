@@ -34,9 +34,43 @@ function replaceEscapedDollars(content: string): string {
 	return out;
 }
 
+const MAX_CURRENCY_PASSES = 64;
+
+/** Currency, not math: a single-dollar span that opens on a digit and whose
+ * closing dollar follows whitespace (Pandoc's closing rule), as in
+ * "costs $5 and $x$ is". With `overescaped`, also a doubled backslash before
+ * a digit dollar ("\\$1,000"), a JSON-style over-escape of "\$". The opener
+ * becomes a literal "\$"; spans are re-read after each change so a later
+ * currency dollar pairs correctly. Code and genuine math stay untouched. */
+function healCurrencyDollars(text: string, overescaped: boolean): string {
+	if (!text.includes("$")) return text;
+	for (let pass = 0; pass < MAX_CURRENCY_PASSES; pass++) {
+		const spans = readContentSpans(text);
+		let offset = 0;
+		let changed = false;
+		for (let k = 0; k < spans.length && !changed; k++) {
+			const span = spans[k]!;
+			const start = offset; offset += span.raw.length;
+			if (span.kind !== "math" || span.open !== "$" || !/^\d/.test(span.body)) continue;
+			const before = spans[k - 1]?.kind === "prose" ? spans[k - 1]!.raw : "";
+			const run = /\\+$/.exec(before)?.[0].length ?? 0;
+			if (overescaped && run >= 2 && run % 2 === 0) {
+				text = text.slice(0, start - run) + "\\" + text.slice(start);
+				changed = true;
+			} else if (/\s$/.test(span.body)) {
+				text = text.slice(0, start) + "\\" + text.slice(start);
+				changed = true;
+			}
+		}
+		if (!changed) return text;
+	}
+	return text;
+}
+
 /** Read old \(...\)/\[...\] syntax without touching literal content or
  * reparsing native math as Markdown. Dollar authoring remains native. */
 export function transformMathDelimiters(markdown: string): string {
+	markdown = healCurrencyDollars(markdown, false);
 	let offset = 0;
 	return readContentSpans(markdown).map(span => {
 		const start = offset; offset += span.raw.length;
@@ -152,5 +186,5 @@ export function healOverescapedCommands(text: string): string {
 /** Presentation-only, language-independent recovery. Shape parsing, saved
  * identities, grading and model history must use the unprojected source. */
 export function repairMathForDisplay(text: string): string {
-	return healOverescapedCommands(restoreMathEscapes(recoverDocumentLayout(text)));
+	return healOverescapedCommands(restoreMathEscapes(healCurrencyDollars(recoverDocumentLayout(text), true)));
 }

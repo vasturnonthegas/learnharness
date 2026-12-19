@@ -107,3 +107,51 @@ export function settledTurnResponse(chatId?: string): Response {
 		},
 	});
 }
+
+const SSE_HEADERS = {
+	"Content-Type": "text/event-stream",
+	"Cache-Control": "no-cache, no-transform",
+	"X-Accel-Buffering": "no",
+} as const;
+const DONE = "data: [DONE]\n\n";
+
+/** Serverless hosting (Vercel): each request may land on a different
+ * instance, and this registry is per-process. A GET .../stream after the
+ * POST ack usually finds no running turn there, answers turn-settled, and
+ * the reply never reaches the view. There the POST itself carries the
+ * turn's stream instead, so the turn and its only view share one instance
+ * (HTTP/2 makes the extra held connection cheap). */
+export function streamTurnOnPost(env: Record<string, string | undefined> = process.env): boolean {
+	return env.VERCEL === "1" || env.LH_STREAM_ON_POST === "1";
+}
+
+/** The turn's SSE stream with its [DONE] terminal held back until the turn
+ * has unregistered (its record is persisted) and `beforeDone` resolved
+ * (the Blob flush), so the client's settle refetch on any instance reads
+ * the reply. Bounded: a stuck settle still releases [DONE]. */
+export function postTurnResponse(
+	chatId: string,
+	handle: PiTurnHandle,
+	beforeDone: () => Promise<void>,
+	settleTimeoutMs = 30_000,
+): Response {
+	const decoder = new TextDecoder();
+	const encoder = new TextEncoder();
+	let held = false;
+	const body = handle.subscribe().pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+		transform(chunk, controller) {
+			if (decoder.decode(chunk) === DONE) held = true;
+			else controller.enqueue(chunk);
+		},
+		async flush(controller) {
+			if (!held) return; // A detached view: no terminal to vouch for.
+			const deadline = Date.now() + settleTimeoutMs;
+			while (runs().get(chatId) === handle && Date.now() < deadline) {
+				await new Promise((resolve) => setTimeout(resolve, 100));
+			}
+			await beforeDone().catch((error) => console.error(`[chat ${chatId}] flush before [DONE] failed:`, error));
+			controller.enqueue(encoder.encode(DONE));
+		},
+	}));
+	return new Response(body, { headers: SSE_HEADERS });
+}

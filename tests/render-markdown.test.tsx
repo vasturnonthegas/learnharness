@@ -53,9 +53,12 @@ describe("math delimiter transform (pure unit)", () => {
 		);
 	});
 
-	it("leaves currency untouched", () => {
+	it("escapes a currency opener so it cannot pair with a later dollar", () => {
+		// Pandoc's rule: a closing $ never follows whitespace ("$5 and $").
 		const md = "It costs $5 and $10 more. $$big$$ sums too.";
-		assert.equal(transformMathDelimiters(md), md);
+		assert.equal(transformMathDelimiters(md), "It costs \\$5 and $10 more. $$big$$ sums too.");
+		const plain = "It costs $10 more. $$big$$ sums too.";
+		assert.equal(transformMathDelimiters(plain), plain);
 	});
 
 	it("leaves escaped delimiters untouched (\\\\( is a literal backslash)", () => {
@@ -295,9 +298,9 @@ describe("escaped dollars inside math — transform units", () => {
 		assert.equal(transformMathDelimiters(md), md);
 	});
 
-	it("leaves prose escaped dollars and bare currency untouched", () => {
+	it("leaves prose escaped dollars untouched and escapes a pairing currency opener", () => {
 		const md = "It costs \\$5 flat, then $5 and $10 more.";
-		assert.equal(transformMathDelimiters(md), md);
+		assert.equal(transformMathDelimiters(md), "It costs \\$5 flat, then \\$5 and $10 more.");
 	});
 
 	it("leaves display spans untouched — a lone $ can't close $$, \\$ already survives", () => {
