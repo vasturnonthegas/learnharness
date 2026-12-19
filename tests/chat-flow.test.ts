@@ -1140,6 +1140,26 @@ describe("background-turn runner (owner ruling 2026-09-25: every turn is a serve
 		await waitFor(() => !isTurnRunning(chat.id), 8000, "turn settle");
 	});
 
+	it("serverless (streamTurnOnPost): the POST carries the turn stream and the client never needs GET /stream", async () => {
+		const { engine } = scriptedTeacher(defaultLesson);
+		const chat = createConfiguredChat("Test: stream on POST");
+		createdChats.push(chat.id);
+		process.env.LH_STREAM_ON_POST = "1";
+		let streamGets = 0;
+		try {
+			const client = new SessionModel({ chatId: chat.id, initialMessages: [], fetch: async (url: string, init?: RequestInit) => {
+				if (url === "/api/chat") return handleChatRequest(new Request("http://test/api/chat", init), agentFactory(engine));
+				if (url.endsWith("/stream")) { streamGets++; return streamRoute.GET(new Request("http://test/stream"), { params: Promise.resolve({ id: chat.id }) }); }
+				return recordRoute.GET(new Request(`http://test${url}`), { params: Promise.resolve({ id: chat.id }) });
+			} });
+			await client.send({ type: "text", text: "quiz me" });
+			await waitFor(() => !isTurnRunning(chat.id) && client.getState().status === "ready", 8000, "client settle");
+			assert.equal(streamGets, 0, "the POST body was the turn's only stream");
+			assert.equal(client.getState().error, null);
+			assert.ok(client.getState().messages.some((m) => m.role === "assistant"), "the reply reached the view");
+		} finally { delete process.env.LH_STREAM_ON_POST; }
+	});
+
 	it("subscribe mid-turn: a second view gets the FULL replay, then live, same dialect", async () => {
 		let release!: () => void;
 		const gate = new Promise<void>((r) => (release = r));

@@ -303,3 +303,30 @@ describe("practice display surfaces", () => {
 		assert.equal(parsed.explanation, before.explanation);
 	});
 });
+
+describe("currency dollars", () => {
+	const texOf = (html: string) => [...html.matchAll(/data-tex="([^"]*)"/g)].map((m) => m[1]);
+	const statement = "A policy has a **$1,000 deductible** and no limit. The ground-up loss $X$ for a year.";
+
+	it("does not pair a currency dollar with later math (closing dollar after whitespace)", () => {
+		for (const Surface of [MessageResponse, ToolContentResponse]) {
+			const html = renderToStaticMarkup(<Surface mode="static">{statement}</Surface>);
+			assert.deepEqual(texOf(html), ["X"]);
+			assert.match(html, /\$1,000 deductible/);
+		}
+		const html = renderToStaticMarkup(<MessageResponse mode="static">{"Pay $5 and $10 then $x^2$."}</MessageResponse>);
+		assert.deepEqual(texOf(html), ["x^2"]);
+	});
+
+	it("recovers an over-escaped currency dollar in tool content", () => {
+		const html = renderToStaticMarkup(<ToolContentResponse mode="static">{statement.replace("$1,000", "\\\\$1,000")}</ToolContentResponse>);
+		assert.deepEqual(texOf(html), ["X"]);
+		assert.doesNotMatch(html, /\\\$?1,000/);
+	});
+
+	it("keeps genuine numeric math and code", () => {
+		const html = renderToStaticMarkup(<MessageResponse mode="static">{"Pure $5$ and $2x + 1$; code `$5 and $` stays."}</MessageResponse>);
+		assert.deepEqual(texOf(html), ["5", "2x + 1"]);
+		assert.match(html, /<code[^>]*>\$5 and \$<\/code>/);
+	});
+});

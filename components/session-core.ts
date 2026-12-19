@@ -833,7 +833,10 @@ export class SessionModel {
 	 * lands on top. The stream then replays the turn from its first event
 	 * through the SAME consume path.
 	 */
-	async resumeStream(refetchRecordFirst = true, allowRecovery = true): Promise<void> {
+	async resumeStream(refetchRecordFirst = true, allowRecovery = true, attached?: Response): Promise<void> {
+		// `attached`: a serverless POST that carries the turn's stream itself
+		// (streamTurnOnPost) — consumed here in place of the GET attach.
+		const dropAttached = () => { void attached?.body?.cancel().catch(() => {}); };
 		// External reattachment supersedes unresolved POST preview ownership.
 		// Normal post-ack reattach keeps its preview until the atomic record swap.
 		this.retireImagePreview(this.imagePostOwner);
@@ -869,7 +872,7 @@ export class SessionModel {
 		try {
 			if (refetchRecordFirst) {
 				const record = await this.readRecord({ signal: controller.signal, allowInFlight: true, recoveringDrop: !allowRecovery, tolerateHttpFailure: true, isCurrent: () => this.consumeAbort === controller });
-				if (this.consumeAbort !== controller) return;
+				if (this.consumeAbort !== controller) { dropAttached(); return; }
 				if (!record) {
 					// The record did not land — restore the clean-slate guard
 					// before the replay (no atomic swap is coming).
@@ -880,11 +883,12 @@ export class SessionModel {
 					});
 				}
 			}
-			const res = await this.fetchView(`/api/chats/${encodeURIComponent(this.chatId)}/stream`, controller.signal, !allowRecovery);
-			if (this.consumeAbort !== controller) return;
+			const res = attached ?? await this.fetchView(`/api/chats/${encodeURIComponent(this.chatId)}/stream`, controller.signal, !allowRecovery);
+			if (this.consumeAbort !== controller) { dropAttached(); return; }
 			if (!res.ok) throw new Error((await res.text()) || "Failed to attach to the running turn.");
 			await this.consumeStream(res, controller, allowRecovery);
 		} catch (err) {
+			dropAttached();
 			if (this.consumeAbort !== controller || controller.signal.aborted) return; // intentionally cancelled
 			this.retireImagePreview(this.imagePreview?.owner ?? null);
 			// A failed record read can leave the optimistic answer in the tail.
@@ -1047,12 +1051,18 @@ export class SessionModel {
 			// the server's write-ahead copy of our optimistic messages, then the
 			// replay lands on top). One live view connection per page, always —
 			// the browser's 6-per-origin pool is the scarce resource.
-			await res.text().catch(() => {}); // drain the tiny ack; release the socket
+			// Serverless hosting instead streams the turn on this POST (the
+			// turn registry is per-instance; see streamTurnOnPost).
+			const carriesStream = res.headers.get("Content-Type")?.includes("text/event-stream") === true;
+			if (!carriesStream) await res.text().catch(() => {}); // drain the tiny ack; release the socket
 			// A stop() or a newer send/consume won while the ack was in
 			// flight: the turn is live server-side either way — do not attach
 			// a stream from a view that is gone or superseded.
-			if (this.consumeAbort !== controller) return true;
-			await this.resumeStream(true);
+			if (this.consumeAbort !== controller) {
+				if (carriesStream) await res.body?.cancel().catch(() => {});
+				return true;
+			}
+			await this.resumeStream(true, true, carriesStream ? res : undefined);
 			return true;
 		} catch (err) {
 			settleDelivery();
