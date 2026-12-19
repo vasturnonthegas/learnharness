@@ -1147,7 +1147,8 @@ describe("background-turn runner (owner ruling 2026-09-25: every turn is a serve
 		process.env.LH_STREAM_ON_POST = "1";
 		let streamGets = 0;
 		try {
-			const client = new SessionModel({ chatId: chat.id, initialMessages: [], fetch: async (url: string, init?: RequestInit) => {
+			const client = new SessionModel({ chatId: chat.id, initialMessages: [], fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+				const url = String(input);
 				if (url === "/api/chat") return handleChatRequest(new Request("http://test/api/chat", init), agentFactory(engine));
 				if (url.endsWith("/stream")) { streamGets++; return streamRoute.GET(new Request("http://test/stream"), { params: Promise.resolve({ id: chat.id }) }); }
 				return recordRoute.GET(new Request(`http://test${url}`), { params: Promise.resolve({ id: chat.id }) });
