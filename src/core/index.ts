@@ -113,3 +113,6 @@ export type * from "./plugin-tree.ts";
 export * from "./plugin-agents.ts";
 // Cloud web mode: only the browser-safe redirect guard rides the barrel.
 export { safeNextPath } from "./web-auth-token.ts";
+// quiz.ts (voice quiz teacher): source parsing, question/grade parsing,
+// session queues and the voice-agent prompt. Pure, browser-safe.
+export * from "./quiz.ts";

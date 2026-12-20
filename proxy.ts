@@ -84,6 +84,7 @@ export const config = {
 		"/chat/:path*",
 		"/plugins/:path*",
 		"/settings",
+		"/quiz",
 		"/login",
 	],
 };

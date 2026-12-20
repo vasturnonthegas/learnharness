@@ -71,3 +71,5 @@ export { customProviderGet, customProviderMutation } from "./custom-provider-htt
 export { cloudFeatureRefusal, hasWebPageSession, requireWebPageSession, webAuthEnabled } from "./web-auth.ts";
 export { loginResponse, logoutResponse, sessionResponse } from "./auth-http.ts";
 export { ensureBlobHydrated, flushAfterTurnSettles, flushPendingBlobSyncs, keepAliveAndFlush, withBlobPersistence } from "./blob-sync.ts";
+// Voice quiz teacher: sets, FSRS progress, grading, ElevenLabs sessions.
+export * from "./quiz.ts";
