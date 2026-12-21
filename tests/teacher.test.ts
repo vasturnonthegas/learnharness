@@ -637,6 +637,41 @@ describe("teacher turn — built-in provider", () => {
 		assert.deepEqual(result.recorded.map((r) => `${r.itemId}:${r.verdict}`), [`${a}:partial`]);
 	});
 
+	it("a tool call that throws after a verdict was written (its set was deleted mid-turn) still returns that verdict", async () => {
+		const kept = writeSet("turn-gone-a", 1);
+		const gone = writeSet("turn-gone-b", 1);
+		const [a, b] = [kept.items[0]!.id, gone.items[0]!.id];
+		const replies = fireworks([
+			{ content: null, tool_calls: [recordCall("c1", a, "correct")] },
+			{ content: null, tool_calls: [recordCall("c2", b, "wrong")] },
+		]);
+		let calls = 0;
+		const fetcher = async (url: string | URL | Request, init?: RequestInit) => {
+			if (++calls === 2) assert.equal(quiz.deleteSet(gone.id), true, "the second set disappears while the model is thinking");
+			return replies(url, init);
+		};
+		const result = await server.teacherTurn({ startedAt: T0, queue: [a, b], topic: "t", history: [], text: "my answer" }, { modelFetcher: fetcher as never, now: () => T0 + MINUTE, env: {} });
+		assert.equal(calls, 2, "no model call after the failed tool call");
+		assert.deepEqual(result.recorded.map((r) => `${r.itemId}:${r.verdict}`), [`${a}:correct`]);
+		assert.equal(result.say, "Sorry, I lost my thread. Could you say that again?");
+		assert.equal(result.ended, false);
+		assert.equal(result.complete, false);
+		assert.equal(quiz.readProgress().items[a]!.history.length, 1);
+		// The next turn sees the stale queue and says so.
+		await assert.rejects(server.teacherTurn({ startedAt: T0, queue: [a, b], topic: "t", history: [], text: "again" }, { modelFetcher: noModel, env: {} }), (err: any) => err instanceof quiz.QuizSourceError && err.status === 409);
+	});
+
+	it("a tool call that throws with nothing written is still an error", async () => {
+		const gone = writeSet("turn-gone-c", 1);
+		const c = gone.items[0]!.id;
+		const replies = fireworks([{ content: null, tool_calls: [recordCall("c1", c, "correct")] }]);
+		const fetcher = async (url: string | URL | Request, init?: RequestInit) => {
+			quiz.deleteSet(gone.id);
+			return replies(url, init);
+		};
+		await assert.rejects(server.teacherTurn({ startedAt: T0, queue: [c], topic: "t", history: [], text: "my answer" }, { modelFetcher: fetcher as never, now: () => T0 + MINUTE, env: {} }), (err: any) => err instanceof quiz.QuizNotFoundError);
+	});
+
 	it("a model failure with nothing written is still an error, even after end_session", async () => {
 		const set = writeSet("turn-cut-none", 2);
 		await assert.rejects(turn(set, fireworks([{ content: null, tool_calls: [endCall("c1")] }, { status: 500, body: "x" }])), (err: any) => err instanceof quiz.QuizModelError && err.status === 502);

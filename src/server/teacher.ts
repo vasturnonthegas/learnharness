@@ -329,8 +329,9 @@ function sessionItems(ids: readonly string[], startedAt: number, progress: QuizP
 
 /** The built-in teacher's turn: the learner's words in, what to say out.
  * At most four model calls with tools, then one tool-free call if nothing was
- * said; never returns silence. A model failure is an error only while nothing
- * was written: after a verdict, the turn returns it with what was said. */
+ * said; never returns silence. A failure (the model, or a tool call that
+ * throws) is an error only while nothing was written: after a verdict, the
+ * turn returns it with what was said. */
 export async function teacherTurn(request: TeacherTurnRequest, deps: TeacherDeps = {}): Promise<TeacherTurnResult> {
 	if (request.text !== null && request.text.length > MAX_TEXT) throw new QuizSourceError(`text too long (${MAX_TEXT} characters max)`, 413);
 	// Only null opens a session; a blank turn would reach the model as an empty message.
@@ -356,16 +357,17 @@ export async function teacherTurn(request: TeacherTurnRequest, deps: TeacherDeps
 	const said: string[] = [];
 	const recorded: TeacherRecorded[] = [];
 	let ended = false;
-	/** The model failed after this turn had already written a verdict. */
+	/** Something failed after this turn had already written a verdict. */
 	let cutShort = false;
 	// A verdict written this turn must still reach the browser, whose chips mirror the
-	// disk: once one exists, a model failure ends the turn with what there is instead
+	// disk: once one exists, a failure (the model, or a tool call that throws because
+	// its item vanished or the write failed) ends the turn with what there is instead
 	// of an error that would drop it.
 	const keepWritten = (err: unknown) => {
 		if (!recorded.length) throw err;
 		cutShort = true;
 	};
-	for (let n = 0; n < MAX_MODEL_CALLS; n++) {
+	rounds: for (let n = 0; n < MAX_MODEL_CALLS; n++) {
 		let reply: ModelReply;
 		try {
 			reply = await call(n);
@@ -377,14 +379,20 @@ export async function teacherTurn(request: TeacherTurnRequest, deps: TeacherDeps
 		if (!reply.toolCalls.length) break;
 		messages.push({ role: "assistant", content: reply.content, tool_calls: reply.toolCalls });
 		for (const toolCall of reply.toolCalls) {
-			const result = runTeacherTool({
-				startedAt,
-				queue: ids,
-				name: toolCall.function.name,
-				args: toolCall.function.arguments,
-				canEndSession: true,
-				...(request.text ? { response: request.text } : {}),
-			}, deps);
+			let result: TeacherToolResult;
+			try {
+				result = runTeacherTool({
+					startedAt,
+					queue: ids,
+					name: toolCall.function.name,
+					args: toolCall.function.arguments,
+					canEndSession: true,
+					...(request.text ? { response: request.text } : {}),
+				}, deps);
+			} catch (err) {
+				keepWritten(err);
+				break rounds;
+			}
 			if (result.recorded) recorded.push(result.recorded);
 			if (result.ended) ended = true;
 			messages.push({ role: "tool", tool_call_id: toolCall.id, content: result.message });

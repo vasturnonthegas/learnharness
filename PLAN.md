@@ -272,7 +272,7 @@ Tested against Inkling 2 Mini over six scripted conversations: correct / vague-t
 - Messages: system = `teacherPrompt(queue items, topic, { canEndSession: true, status })`; then the history (teacher → `assistant`, learner → `user`; last 24 entries, each clipped to 1,200 characters); then `user` = the learner's text, or `TEACHER_OPENING_CUE` when `text` is null.
 - Loop, at most 4 model calls: collect `content`; if the reply has tool calls, run each through `runTeacherTool`, append the assistant message and the tool results, call again; stop when a reply has no tool calls.
 - Never silent: if nothing was said after the loop, make one more call with `tool_choice: "none"`; if that is empty too, `say` is "Sorry, I lost my thread. Could you say that again?".
-- Never drops a written verdict: a model failure (HTTP error, timeout) is an error only while this turn has written nothing. Once a verdict is on disk, the turn makes no further model call and returns that verdict with whatever was already said (or the lost-thread line) and `ended: false`, so the browser's chips still match the disk and the next turn can end the session properly.
+- Never drops a written verdict: a failure — the model (HTTP error, timeout) or a tool call that throws (its item was deleted mid-turn, a failed write) — is an error only while this turn has written nothing. Once a verdict is on disk, the turn makes no further model call and returns that verdict with whatever was already said (or the lost-thread line) and `ended: false`, so the browser's chips still match the disk and the next turn can end the session properly.
 - `say` is the collected content joined with spaces and passed through `sanitizeSpeech`. `reasoning_content` is ignored and never sent back.
 - Validation: `queue` is 1–25 ids that all exist, else 409 "this session is out of date — start a new one"; `text` at most 4,000 characters (413 beyond that) and never blank (400 — only `null` opens a session).
 - The learner's text is stored as the history `response` on a recorded item (existing 500-character clip).
@@ -500,3 +500,42 @@ Owns: `components/teacher-driver.ts`, `components/teacher-driver-builtin.ts`, `c
 - A realtime provider other than the untested ElevenLabs path (D1).
 - An Inkling wire adapter (no public API).
 - Camera or screen input, which Inkling Interaction supports and the built-in provider does not.
+
+## 11. Verification results (2026-12-20)
+
+### Gate
+
+`npm run typecheck` 0 errors, `npm run lint` 0, `npm run build` succeeds. `npm test`: 6,070 tests, 6,067 pass, 2 skipped, 1 failure that exists before this branch and is unrelated (`tests/chatgpt-dev-ipc.test.ts`, "desktop catalog GET…"). The four feature test files hold 116 tests, all passing.
+
+### Real model over HTTP (dev server, scratch data dir, live Inkling 2 Mini)
+
+A scripted learner ran five sessions: one item answered correctly, one "I don't know", one vague answer followed by the right one. The last run passed 53 of 53 checks.
+
+- Every item was recorded exactly once, with the verdict the script expected (correct / wrong / partial), and `end_session` fired in every session.
+- A repeated tool call wrote nothing (`progress.json` byte-identical). Error rows matched the fixed strings in 4.2. Stale queue, blank text and over-long text returned 409, 400 and 413.
+- Turn latency measured at the server: median 0.6–0.9 s, slowest 1.1 s.
+- No empty replies, and no item ids or markdown in anything spoken.
+
+### Real Chrome (159) against the same server and model
+
+The page was driven by clicks and keystrokes. What the learner says was injected through a stand-in for Chrome's speech recognizer that emits the recognizer's own event shapes. 46 of 46 checks passed on the final code:
+
+- A refused microphone gives one notice and the session carries on with typed turns.
+- A spoken answer survives the recognizer ending by itself mid-sentence and becomes one transcript line; the pause setting ended the turn after 1.27 s (set to 1.2 s); "I'm done" ended it in 21 ms.
+- Interrupt stops the teacher and opens the mic; typing while the teacher speaks cuts it off and takes the turn.
+- All eight items got a verdict chip and a next-review label, the teacher ended the session itself, the mic was released, and disk matched the chips with exactly one record per item and nothing written outside the queue.
+
+### What could not be verified on this machine
+
+- **Audible speech and the real microphone.** During the run the Mac's lid was closed and the screen locked. In that state macOS does not play audio for any process (`afplay` and `say` both block), so Chrome's speech engine accepted each sentence (real `SpeechSynthesisUtterance`, voice "Samantha", `start` events) and never reported it finished. The session still completed 8 of 8 on the watchdog alone, which shows a lost end-of-speech event cannot freeze the conversation, but it says nothing about how the voice sounds or how long real sentences take. Chrome's recognizer needs a live microphone, which an agent-launched browser cannot feed.
+- **ElevenLabs.** No key, so the agent path is covered by faked-HTTP tests only.
+- **Safari, iOS, Edge, Firefox.** Chrome only.
+
+### Things seen that are worth knowing
+
+- **The queue leads with due reviews from every set**, then new items from the chosen set (existing queue builder), while the teacher is told the topic is the chosen set. It handled this sensibly ("Now the neural network part: …") but the opening can name one topic and ask about another.
+- **Rare model slips**, about one in ten sessions: once it said an item "was marked wrong", once "that one's already logged", and once it re-explained the previous question when asked to rephrase the current one. None affected what was recorded.
+
+### Adversarial pass (battle test)
+
+See the report that accompanies this branch for the verdict, the confirmed findings and what was fixed.
