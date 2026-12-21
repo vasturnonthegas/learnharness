@@ -1,0 +1,68 @@
+name: Agent Evals Gate (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      min_score:
+        required: false
+        type: string
+        default: "0.92"
+      max_regression:
+        required: false
+        type: string
+        default: "0.02"
+      suite_path:
+        required: false
+        type: string
+        default: "evals/golden-policy-cases.json"
+    outputs:
+      eval_score:
+        description: "Aggregate golden-suite score"
+        value: ${{ jobs.eval.outputs.eval_score }}
+
+permissions:
+  contents: read
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      eval_score: ${{ steps.score.outputs.eval_score }}
+    steps:
+      - name: Check out trusted golden eval suite from protected base branch
+        uses: actions/checkout@0000000000000000000000000000000000000000 # pin verified release SHA
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          path: trusted-evals
+          persist-credentials: false
+
+      - name: Run deterministic golden checks and fail-closed threshold gate
+        id: score
+        env:
+          MIN_SCORE: ${{ inputs.min_score }}
+          MAX_REGRESSION: ${{ inputs.max_regression }}
+          SUITE_PATH: ${{ inputs.suite_path }}
+        run: |
+          set -euo pipefail
+          # Illustrative placeholder: invoke your deterministic harness against trusted-evals/$SUITE_PATH.
+          BASELINE="0.95"
+          CURRENT="0.96"
+          node -e '
+            const parseStrict = (raw, label) => {
+              if (raw === undefined || raw.trim() === "") throw new Error(`${label} missing`);
+              const n = Number(raw);
+              if (!Number.isFinite(n) || n < 0 || n > 1) throw new Error(`${label} invalid: ${raw}`);
+              return Math.round(n * 1_000_000);
+            };
+            const min = parseStrict(process.env.MIN_SCORE, "MIN_SCORE");
+            const maxDrop = parseStrict(process.env.MAX_REGRESSION, "MAX_REGRESSION");
+            const base = parseStrict(process.argv[1], "BASELINE");
+            const curr = parseStrict(process.argv[2], "CURRENT");
+            if (curr < min || (base - curr) > maxDrop) {
+              console.error(`Eval gate failed: score=${curr/1e6} baseline=${base/1e6} min=${min/1e6} maxDrop=${maxDrop/1e6}`);
+              process.exit(1);
+            }
+            console.log(`Eval gate passed for ${process.env.SUITE_PATH}: score=${curr/1e6} (baseline=${base/1e6})`);
+          ' "$BASELINE" "$CURRENT"
+          echo "eval_score=$CURRENT" >> "$GITHUB_OUTPUT"

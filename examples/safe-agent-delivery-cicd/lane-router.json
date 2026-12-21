@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "defaultLane": "lane2-hitl",
+  "principle": "Classify every changed file from the protected base branch. Strictest file wins; ambiguous or unmapped paths escalate to defaultLane.",
+  "lanes": {
+    "lane1-agentic": {
+      "label": "Fully Agentic",
+      "riskTier": "low",
+      "soxScope": false,
+      "humanApprovalRequired": false,
+      "requiredChecks": ["kill-switch-check", "unit-tests", "agent-evals-gate"],
+      "allowedPaths": ["docs/**", "tests/fixtures/**", "scripts/dev/**"],
+      "maxBlastRadius": "non-production or reversible docs/tests",
+      "rollbackStrategy": "automated git revert"
+    },
+    "lane2-hitl": {
+      "label": "Human-in-the-Loop",
+      "riskTier": "medium-high",
+      "soxScope": true,
+      "humanApprovalRequired": true,
+      "minIndependentReviewers": 1,
+      "forbidSelfApproval": true,
+      "requiredChecks": ["kill-switch-check", "unit-tests", "agent-evals-gate", "sox-evidence-manifest"],
+      "allowedPaths": ["policy-admin/rating/**", "policy-admin/forms/**", "services/api/**"],
+      "maxBlastRadius": "single-state canary (5% traffic) behind feature flag",
+      "rollbackStrategy": "feature-flag disable + effective-dated rating rollback"
+    },
+    "lane3-ai-assisted": {
+      "label": "AI-Assisted (Human-Owned)",
+      "riskTier": "critical",
+      "soxScope": true,
+      "humanApprovalRequired": true,
+      "minIndependentReviewers": 2,
+      "forbidAgentAutoCommit": true,
+      "requiredChecks": ["kill-switch-check", "unit-tests", "agent-evals-gate", "sox-evidence-manifest", "cross-team-dual-control"],
+      "allowedPaths": [
+        ".github/**",
+        "lane-router.json",
+        "evals/**",
+        "scripts/**",
+        "policy-admin/underwriting/**",
+        "policy-admin/billing/**",
+        "infra/iam/**"
+      ],
+      "maxBlastRadius": "zero autonomous writes; human drafts and ships with cross-team AND dual control",
+      "rollbackStrategy": "tested manual runbook + point-in-time recovery snapshot"
+    }
+  }
+}

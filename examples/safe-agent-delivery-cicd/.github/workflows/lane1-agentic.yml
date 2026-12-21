@@ -1,0 +1,40 @@
+name: Lane 1 — Fully Agentic (Low Risk)
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lane1-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kill_switch:
+    uses: ./.github/workflows/kill-switch-check.yml
+    with:
+      lane: "lane1"
+      agent_id: "docs-and-fixtures-agent"
+
+  evals:
+    needs: kill_switch
+    uses: ./.github/workflows/agent-evals-gate.yml
+    with:
+      min_score: "0.90"
+      max_regression: "0.03"
+
+  validate_allowlist:
+    needs: [kill_switch, evals]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@0000000000000000000000000000000000000000 # pin verified release SHA
+        with:
+          persist-credentials: false
+      - name: Confirm every changed file stays inside Lane 1 allowlist
+        run: |
+          echo "Verify full PR diff (not just one matching file) is strictly inside docs/, tests/fixtures/, or scripts/dev/."
+          echo "Branch ruleset enables auto-merge only after unit tests, kill-switch, and evals pass."

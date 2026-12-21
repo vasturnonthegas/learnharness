@@ -119,3 +119,8 @@ export * from "./quiz.ts";
 // teacher.ts (live AI teacher): provider/grant/tool contracts, the shared
 // teacher prompt and the speech-text helpers. Pure, browser-safe.
 export * from "./teacher.ts";
+// Built-in study tracks (reversible config, rubric matching, hybrid progress merge,
+// and the Safe Agent Delivery 9-module curriculum). Pure, browser-safe.
+export * from "./track-config.ts";
+export * from "./tracks.ts";
+export * from "./tracks/safe-agent-delivery/index.ts";

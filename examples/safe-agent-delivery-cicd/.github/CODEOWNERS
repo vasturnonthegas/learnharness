@@ -1,0 +1,17 @@
+# Default fallback owner for changes outside regulated paths
+* @acme-insurer/platform-engineering
+
+# Placed at .github/CODEOWNERS (highest GitHub precedence so nothing can shadow it).
+# IMPORTANT: Multiple teams on one GitHub CODEOWNERS line enforce OR semantics (any one team satisfies it).
+# True cross-team AND dual control requires a custom required check / GitHub App or sequential Environment gates.
+
+# Regulated insurance rating, underwriting, and policy-admin paths (Lane 2 / Lane 3)
+/policy-admin/rating/** @acme-insurer/actuarial-reviewers @acme-insurer/change-advisory
+/policy-admin/underwriting/** @acme-insurer/underwriting-leads @acme-insurer/sox-compliance
+/policy-admin/billing/** @acme-insurer/finance-controls @acme-insurer/sox-compliance
+
+# CI/CD governance, evals, scripts, and lane router (always Lane 3)
+/.github/** @acme-insurer/platform-security @acme-insurer/sox-compliance
+/lane-router.json @acme-insurer/platform-security @acme-insurer/sox-compliance
+/evals/** @acme-insurer/actuarial-reviewers @acme-insurer/platform-security
+/scripts/** @acme-insurer/platform-security @acme-insurer/sox-compliance

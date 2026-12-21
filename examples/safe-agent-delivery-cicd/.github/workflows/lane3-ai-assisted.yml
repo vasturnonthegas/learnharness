@@ -1,0 +1,65 @@
+name: Lane 3 — AI-Assisted (Critical / Governance Paths)
+
+on:
+  workflow_call:
+  push:
+    branches: [main]
+    paths:
+      - ".github/**"
+      - "lane-router.json"
+      - "evals/**"
+      - "scripts/**"
+      - "policy-admin/underwriting/**"
+      - "policy-admin/billing/**"
+      - "infra/iam/**"
+
+permissions:
+  contents: read
+
+jobs:
+  kill_switch:
+    uses: ./.github/workflows/kill-switch-check.yml
+    with:
+      lane: "lane3"
+      agent_id: "human-authored-assisted"
+
+  evals:
+    needs: kill_switch
+    uses: ./.github/workflows/agent-evals-gate.yml
+    with:
+      min_score: "0.97"
+      max_regression: "0.00"
+
+  verify_human_authorship:
+    needs: [kill_switch, evals]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify PR author is not a Bot account (never rely on github.actor)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_USER_TYPE: ${{ github.event.pull_request.user.type }}
+          PR_USER_LOGIN: ${{ github.event.pull_request.user.login }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$PR_USER_TYPE" = "Bot" ]; then
+            echo "::error::Lane 3 forbids Bot-authored PRs ($PR_USER_LOGIN). A verified human engineer must own and open the change."
+            exit 1
+          fi
+          echo "Verify every commit signature + human org team membership (and enforce cross-team AND dual control via custom check/App)."
+
+  manual_release_gate:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [kill_switch, evals, verify_human_authorship]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: policy-admin-prod-dual-control
+      url: https://policy.example.com
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Dual-control release evidence reminder
+        run: |
+          echo "Requires cross-team AND dual control (security + business owner), verified rollback runbook, and WORM evidence archive."

@@ -1,0 +1,83 @@
+name: Lane 2 — Human-in-the-Loop (Regulated Policy Config)
+
+# PR validation runs via workflow_call from pr-lane-router.yml.
+# Post-merge release & SOX evidence run on push to protected `main` so Environment
+# branch policies match `main` and evidence records a verified human reviewer identity.
+on:
+  workflow_call:
+  push:
+    branches: [main]
+    paths:
+      - "policy-admin/rating/**"
+      - "policy-admin/forms/**"
+      - "services/api/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lane2-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  kill_switch:
+    uses: ./.github/workflows/kill-switch-check.yml
+    with:
+      lane: "lane2"
+      agent_id: "policy-config-agent"
+
+  evals:
+    needs: kill_switch
+    uses: ./.github/workflows/agent-evals-gate.yml
+    with:
+      min_score: "0.95"
+      max_regression: "0.01"
+
+  deploy_canary_and_evidence:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [kill_switch, evals]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: policy-admin-canary
+      url: https://canary.policy.example.com
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out trusted evidence tooling from protected main
+        uses: actions/checkout@0000000000000000000000000000000000000000 # pin verified release SHA
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Exchange short-lived OIDC token and emit post-approval SOX evidence
+        env:
+          CHANGE_ID: ${{ github.run_id }}
+          PR_AUTHOR: "policy-config-agent"
+          VERIFIED_APPROVER: ${{ vars.VERIFIED_REVIEWER_LOGIN }}
+          COMMIT_SHA: ${{ github.sha }}
+          EVAL_SCORE: ${{ needs.evals.outputs.eval_score }}
+          KILL_SWITCH_STATUS: ${{ needs.kill_switch.outputs.status }}
+        run: |
+          set -euo pipefail
+          echo "Federated role placeholder: <SHORT_LIVED_OIDC_ROLE_ARN>"
+          echo "Note: With Environment protection, default OIDC sub is repo:ORG/REPO:environment:policy-admin-canary."
+          echo "To also bind ref or job_workflow_ref inside sub, customize the repo OIDC sub template via GitHub API."
+          echo "VERIFIED_APPROVER must come from the merged PR's actual APPROVED review event (never a placeholder)."
+          node scripts/generate-sox-evidence.mjs \
+            --lane lane2-hitl \
+            --change-id "RUN-${CHANGE_ID}" \
+            --actor-agent "$PR_AUTHOR" \
+            --approver-human "$VERIFIED_APPROVER" \
+            --commit-sha "$COMMIT_SHA" \
+            --eval-score "$EVAL_SCORE" \
+            --kill-switch-status "$KILL_SWITCH_STATUS" \
+            --risk-tier regulated-rating \
+            --out sox-evidence.json
+
+      - uses: actions/upload-artifact@0000000000000000000000000000000000000000 # pin verified release SHA
+        with:
+          name: sox-evidence-${{ github.sha }}
+          path: sox-evidence.json
+          retention-days: 90

@@ -1,0 +1,58 @@
+name: Kill-Switch Check (Reusable, Fail-Closed)
+
+on:
+  workflow_call:
+    inputs:
+      lane:
+        required: true
+        type: string
+      agent_id:
+        required: true
+        type: string
+      kill_switch_url:
+        required: false
+        type: string
+        default: "https://controls.example.com/v1/kill-switch/status"
+    outputs:
+      status:
+        description: "Verified kill-switch state (clear)"
+        value: ${{ jobs.check.outputs.status }}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      status: ${{ steps.verify.outputs.status }}
+    steps:
+      - name: Verify global, per-lane, and per-agent switches (fail closed)
+        id: verify
+        env:
+          LANE: ${{ inputs.lane }}
+          AGENT_ID: ${{ inputs.agent_id }}
+          GLOBAL_KILL: ${{ vars.GLOBAL_AGENT_KILL_SWITCH }}
+          LANE_KILL: ${{ vars[format('KILL_LANE_{0}', inputs.lane)] }}
+          AGENT_KILL: ${{ vars[format('KILL_AGENT_{0}', inputs.agent_id)] }}
+          KILL_SWITCH_URL: ${{ inputs.kill_switch_url }}
+        run: |
+          set -euo pipefail
+          check_flag() {
+            local name="$1"
+            local raw="${2:-}"
+            local val
+            val="$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]' | xargs)"
+            if [ "$val" != "false" ] && [ "$val" != "clear" ]; then
+              echo "::error::Kill-switch $name is '$raw' (must be explicitly 'false' or 'clear'; failing closed)."
+              exit 1
+            fi
+          }
+          check_flag "GLOBAL_AGENT_KILL_SWITCH" "$GLOBAL_KILL"
+          check_flag "KILL_LANE_${LANE}" "$LANE_KILL"
+          check_flag "KILL_AGENT_${AGENT_ID}" "$AGENT_KILL"
+          # In production, also query your out-of-band control plane with fail-closed timeout:
+          # curl --fail --silent --show-error --max-time 5 "${KILL_SWITCH_URL}?lane=${LANE}&agent=${AGENT_ID}"
+          echo "Kill-switch check clear for agent=$AGENT_ID lane=$LANE (endpoint=$KILL_SWITCH_URL)"
+          echo "status=clear" >> "$GITHUB_OUTPUT"

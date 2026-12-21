@@ -1,0 +1,54 @@
+name: PR Lane Router (Always-On Required Check)
+
+# Single always-on PR workflow avoids path-filter blind spots:
+# - Mixed PRs (docs + billing) escalate to the strictest touched lane.
+# - Unmapped paths escalate to defaultLane (lane2-hitl) rather than running zero checks.
+# - Required status checks always report so PRs never hang waiting on skipped path filters.
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  classify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      lane: ${{ steps.route.outputs.lane }}
+    steps:
+      - name: Check out lane-router.json from protected base branch (prevents self-downgrade)
+        uses: actions/checkout@0000000000000000000000000000000000000000 # pin verified release SHA
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base-policy
+          persist-credentials: false
+
+      - name: Classify all changed files with strictest-wins and fail-escalate
+        id: route
+        env:
+          PR_AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
+        run: |
+          set -euo pipefail
+          # In production: fetch full changed-file list via GitHub API, evaluate every file against
+          # base-policy/lane-router.json, pick highest risk (lane3 > lane2 > lane1), and default
+          # unknown paths to defaultLane ("lane2-hitl").
+          echo "Evaluating PR author type ($PR_AUTHOR_TYPE) against base-policy/lane-router.json"
+          echo "lane=lane2-hitl" >> "$GITHUB_OUTPUT"
+
+  lane1:
+    needs: classify
+    if: needs.classify.outputs.lane == 'lane1-agentic'
+    uses: ./.github/workflows/lane1-agentic.yml
+
+  lane2:
+    needs: classify
+    if: needs.classify.outputs.lane == 'lane2-hitl'
+    uses: ./.github/workflows/lane2-hitl.yml
+
+  lane3:
+    needs: classify
+    if: needs.classify.outputs.lane == 'lane3-ai-assisted'
+    uses: ./.github/workflows/lane3-ai-assisted.yml
