@@ -525,17 +525,19 @@ Owns: `components/teacher-driver.ts`, `components/teacher-driver-builtin.ts`, `c
 
 ## 11. Verification results (2026-12-20)
 
+The gate, the live checks (HTTP, Chrome, failing provider) and the planted-bug gate were all run again on commit `18b6ac6f`, the last commit that changes code, and the numbers below are from those runs. Only the run with Chrome's real speech engine (under "What could not be verified") was not repeated.
+
 ### Gate
 
 `npm run typecheck` 0 errors, `npm run lint` 0, `npm run build` succeeds. `npm test`: 6,093 tests, 6,090 pass, 2 skipped, 1 failure that exists before this branch and is unrelated (`tests/chatgpt-dev-ipc.test.ts`, "desktop catalog GET…"). The four feature test files hold 139 tests, all passing.
 
 ### Real model over HTTP (dev server, scratch data dir, live Inkling 2 Mini)
 
-A scripted learner ran five sessions: one item answered correctly, one "I don't know", one vague answer followed by the right one. The last run passed 53 of 53 checks.
+A scripted learner runs one session: one item answered correctly, one "I don't know", one vague answer followed by the right one. The script was run seven times over the life of the branch; the last run, on the final code, passed 53 of 53 checks.
 
 - Every item was recorded exactly once, with the verdict the script expected (correct / wrong / partial), and `end_session` fired in every session.
 - A repeated tool call wrote nothing (`progress.json` byte-identical). Error rows matched the fixed strings in 4.2. Stale queue, blank text and over-long text returned 409, 400 and 413.
-- Turn latency measured at the server: median 0.6–0.9 s, slowest 1.1 s.
+- Turn latency measured by the script: fastest 0.5 s, median 0.6 s, slowest 1.1 s (earlier runs: medians of 0.6 to 0.9 s).
 - No empty replies, and no item ids or markdown in anything spoken.
 
 ### Real Chrome (159) against the same server and model
@@ -543,7 +545,7 @@ A scripted learner ran five sessions: one item answered correctly, one "I don't 
 The page was driven by clicks and keystrokes. What the learner says was injected through a stand-in for Chrome's speech recognizer that emits the recognizer's own event shapes. 46 of 46 checks passed on the final code:
 
 - A refused microphone gives one notice and the session carries on with typed turns.
-- A spoken answer survives the recognizer ending by itself mid-sentence and becomes one transcript line; the pause setting ended the turn after 1.27 s (set to 1.2 s); "I'm done" ended it in 21 ms.
+- A spoken answer survives the recognizer ending by itself mid-sentence and becomes one transcript line; the pause setting ended the turn after 1.23 s (set to 1.2 s); "I'm done" ended it in 36 ms.
 - Interrupt stops the teacher and opens the mic; typing while the teacher speaks cuts it off and takes the turn.
 - All eight items got a verdict chip and a next-review label, the teacher ended the session itself, the mic was released, and disk matched the chips with exactly one record per item and nothing written outside the queue.
 
@@ -551,7 +553,7 @@ The page was driven by clicks and keystrokes. What the learner says was injected
 
 With a key the provider rejects (Fireworks answered 401), 28 of 28 checks passed:
 
-- A session still opens (a grant needs no model call). `POST /api/quiz/teacher/turn` answers 502 in 0.6 s with `Fireworks accounts/fireworks/models/inkling-2-mini answered 401: …`. Nothing is written to progress, and the key appears nowhere: not in the overview, the grant, the error or the page.
+- A session still opens (a grant needs no model call). `POST /api/quiz/teacher/turn` answers 502 in 0.1 s with `Fireworks accounts/fireworks/models/inkling-2-mini answered 401: …`. Nothing is written to progress, and the key appears nowhere: not in the overview, the grant, the error or the page.
 - In Chrome the failure is shown as text ("Couldn't reach the teacher: …") and nothing is spoken. The session stays open and listening. Five failed turns in a row each reach the server and are refused, the list of notices never grows past three, and End hangs up and releases the microphone.
 
 With no key at all, 16 of 16 checks passed:
@@ -576,4 +578,73 @@ Rough edge: the notice carries the provider's raw JSON body, including its reque
 
 ### Adversarial pass (battle test)
 
-See the report that accompanies this branch for the verdict, the confirmed findings and what was fixed.
+Run with the `battle-test` skill after the packages landed. Its aim is to find where the feature breaks, not to confirm that it works.
+
+**Method**
+
+- *A contract written blind.* One agent (Claude Opus 5.5) wrote down what the feature must do from sections 3 to 5 of this plan alone, without opening the implementation: 190 clauses, 75 open questions and 16 expectations about the live model. Open questions that a test ran into were ruled by the designer (rulings A1 to A18), and each ruling is written into sections 3 to 5 above.
+- *Four attack lanes:* Functional, Boundary, State and concurrency, Negative and security. Each was a separate agent (Claude Sonnet 5.5) in its own git worktree, writing tests against the contract rather than against what the code happens to do.
+- *No lane checks its own finding.* Every finding went to a fresh agent in a fresh worktree that was given only the clause, the command and expected against actual. Each failure was rerun five times.
+- *Planted bugs.* A lane that finds nothing proves nothing unless its tests can fail. A script plants one contract-breaking bug at a time in a throwaway worktree and runs every suite; a lane counts as proven only when its own tests catch every bug planted in its area.
+
+**Result at commit `18b6ac6f`**
+
+| Lane | Tests written | Findings | Planted bugs caught by the lane's own tests |
+|---|---|---|---|
+| Functional | 195, two of them live-model sessions | 0 | 5 of 5 |
+| Boundary | 181 | 0 | 5 of 5 |
+| State and concurrency | 103 | 1 | 5 of 5 |
+| Negative and security | 530 over three rounds (300, 149, 81) | 15 | 22 of 23 |
+
+The 1,007 lane tests that need no live model, and the feature's own 139, pass on the final code five runs in a row. Of the 38 planted bugs, 37 were caught by the lane they belong to. The one that got through accepts a tool id, an agent id or a token made only of whitespace. That rule was written after the Negative lane's last round, so no lane test knows it; the feature's own regression test catches it.
+
+**Verdict: unproven on failure paths, proven elsewhere.** Functional, Boundary and State have no open finding and caught every planted bug. The Negative lane is the exception: each of its three rounds found new issues (5, then 6, then 4), its three-round budget is spent, the fixes from the last round have not been attacked by a fresh round, and one bug planted in its area was caught only by the feature's own test. Every finding is fixed, none was critical and none was in the normal path of a session, so this does not stand in the way of the demo. It does mean that more low-severity issues of the same kind (odd provider answers, odd key values, odd rejection values) probably remain.
+
+**What was found: 16 issues, 4 medium and 12 low, all fixed**
+
+Round one (`895b750c`, `47dbd8e2`, `54813ce0`):
+
+- STATE-1, medium. A tool call that throws after a verdict was written in the same turn turned the whole turn into an error, so the browser never showed a verdict that was already on disk.
+- NEGATIVE-1, low. An item id spelled like a built-in object member (`__proto__`, `constructor`) crashed the turn and tool routes with a 500.
+- NEGATIVE-2, low. A provider error that quotes the API key back reached the browser with the key in it.
+- NEGATIVE-3, low. A 200 from the model whose body is `null` crashed the turn.
+- NEGATIVE-4, medium. If the store became unreadable at the turn's closing read, the verdict that had just been written was missing from the answer.
+- NEGATIVE-5, low. A 2xx answer that is not a turn result left the browser session stuck.
+
+Round two (`0f6bd793`):
+
+- NEG2-1, medium. A key saved with a line break in front of it was sent as it was, which `fetch` refuses: every turn failed with 502.
+- NEG2-2, low. Two keys that overlap were only partly redacted.
+- NEG2-3, low. A model request that rejects with `null` raised a TypeError instead of the 502.
+- NEG2-4, low. The prompt's session-state block read an inherited value for an id named like a built-in member.
+- NEG2-5, medium. An ElevenLabs 200 whose body is `null` crashed the grant with a 500.
+- NEG2-6, low. A token or an id from ElevenLabs that is not text was accepted and passed on.
+
+Round three (`18b6ac6f`):
+
+- NEG3-1, low. A turn request that rejects with a value that cannot be printed gave no notice and never went back to listening.
+- NEG3-2 and NEG3-3, low. With the ElevenLabs key removed or blanked while the agent was being created, the grant crashed (500) or asked for a token with an empty key.
+- NEG3-4, low. A conversation token that is, or contains, a live API key was handed to the browser.
+
+Twelve of the sixteen were confirmed by an independent re-check. STATE-1, NEG2-5 and NEG2-6 were reproduced by their re-check and then rejected as findings, because the contract did not say what should happen; the designer ruled (A10, A16) and they were fixed anyway. NEGATIVE-5 was reproduced by the designer only. NEG2-3, NEG2-4 and NEG3-1 cannot be reached with the real `fetch` and the real request helper; fixing them guards against a later change.
+
+**Seen and left as it is** (not contract violations; listed so that nobody has to rediscover them)
+
+- Progress storage: two server processes writing `progress.json` at the same moment can lose an update (no lock; older than this branch). A failed Blob flush after a verdict answers 503 although the verdict is on local disk. A corrupt item in the store is a 500.
+- Sessions: two sessions open at once share verdicts. A `startedAt` in the future switches off the once-per-session rule. `end_session` does not stop later writes in the same turn. Interrupting the goodbye hangs up.
+- Queue and settings: the queue leads with due reviews from other sets. `LH_TEACHER_MODEL` without the `fireworks/` prefix silently falls back to the default model. An unknown `LH_TEACHER_PROVIDER` makes every start a 503. A failed opening turn opens the microphone.
+- Speech: `sanitizeSpeech` is slow (quadratic) on a very long unbroken run and can leave punctuation behind where it removed an id. A recognizer `network` error that is not followed by `end` would stall listening. Typed-only mode never hangs up when idle.
+- Model answers: `choices` given as an object with a key `"0"` is read as a message. A turn answer holding an infinite number passes the shape check. The 4,000-character limit counts UTF-16 units.
+- ElevenLabs, none of it testable without a key: the `record_answer` client tool does not check the shape of a 2xx answer from the tool route. A key that cannot be sent still shows the provider as ready, and the start then fails with a clear 503. The `xi-api-key` header would follow a redirect to another origin. `topic` from the client has no length cap.
+- Keys: a blank value in the environment hides a key saved in the auth file (existing precedence). Redaction knows only the current key values. The question generator (`callJsonModel`, older code) still sends its key untrimmed.
+
+**Not exercised by any lane**
+
+- A real microphone and audible speech; Safari, iOS, Edge and Firefox.
+- The real ElevenLabs service, and any Inkling session.
+- The real 20-second timeout and an unreachable provider. Both were simulated at the injected fetcher.
+- The React component under a DOM test runner. The real-Chrome run above drives its main paths; double-clicking Start, hanging up while connecting, switching tabs in the middle of a turn and a start that fails with an odd rejection value were not run.
+- Vercel, Blob persistence and races between server instances (the store is suspended).
+- How well the live model resists a learner who argues for a better verdict. The 16 expectations about the model were sampled in two live sessions, not measured.
+
+**The lane tests are not committed.** The skill keeps them out of the branch until they are landed on purpose. Each fix is covered in the feature's own test files by regression tests that fail on the code before the fix.
