@@ -2,23 +2,26 @@
 
 /**
  * THE QUIZ TEACHER (/quiz). Three ways through the same FSRS-backed queue:
- *  - Voice call: an ElevenLabs agent runs the quiz conversationally and
- *    reports each verdict through the record_answer client tool.
+ *  - Live teacher (components/live-teacher.tsx): an AI teacher asks open
+ *    questions, nudges, teaches and records each verdict. The server picks the
+ *    provider (Inkling Interaction, an ElevenLabs agent, or the built-in
+ *    browser-speech teacher); every one reports through record_answer.
  *  - Hands-free: the browser's own speech synthesis + recognition, graded by
  *    one cheap model call per answer (free voice, works without ElevenLabs).
  *  - Text: type answers (or reveal and self-grade — zero model calls).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BookOpenCheckIcon, CheckIcon, Loader2Icon, MicIcon, MicOffIcon, PhoneIcon, PhoneOffIcon, RefreshCwIcon, SparklesIcon, Trash2Icon, Volume2Icon, XIcon } from "lucide-react";
+import { BookOpenCheckIcon, CheckIcon, Loader2Icon, MicIcon, MicOffIcon, SparklesIcon, Trash2Icon, Volume2Icon, XIcon } from "lucide-react";
+import { LiveTeacher } from "@/components/live-teacher";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import type { QueuedItem, QuizGradeResult, QuizOverview, QuizSessionPayload, QuizSetSummary, QuizVerdict, QuizVoiceSession } from "@/src/core";
+import type { QueuedItem, QuizGradeResult, QuizOverview, QuizSessionPayload, QuizSetSummary, QuizVerdict, TeacherOverview } from "@/src/core";
 
-type Mode = "voice" | "handsfree" | "text";
+type Mode = "teacher" | "handsfree" | "text";
 
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
+export async function api<T>(path: string, init?: RequestInit): Promise<T> {
 	const res = await fetch(path, { ...init, headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) } });
 	const data = await res.json().catch(() => ({}));
 	if (!res.ok) throw new Error((data as { error?: string }).error ?? `${path} failed (${res.status})`);
@@ -31,15 +34,28 @@ const VERDICT_STYLE: Record<QuizVerdict, string> = {
 	wrong: "bg-rose-500/15 text-rose-700 dark:text-rose-300",
 };
 
-function VerdictChip({ verdict }: { verdict: QuizVerdict }) {
+export function VerdictChip({ verdict }: { verdict: QuizVerdict }) {
 	return <span className={cn("rounded px-1.5 py-0.5 text-[11px] font-medium uppercase tracking-wide", VERDICT_STYLE[verdict])}>{verdict}</span>;
 }
 
-function dueLabel(due: number): string {
+export function dueLabel(due: number): string {
 	const mins = Math.round((due - Date.now()) / 60_000);
 	if (mins < 60) return `back in ${Math.max(1, mins)} min`;
 	const days = Math.round(mins / 1440);
 	return days <= 1 ? "back tomorrow" : `back in ${days} days`;
+}
+
+/** Why the live teacher cannot start: every provider's reason, in preference order. */
+function teacherUnavailable(teacher: TeacherOverview): string {
+	const reasons = teacher.providers.filter((p) => !p.ready && p.reason).map((p) => `${p.label}: ${p.reason}`);
+	return reasons.length ? reasons.join(" ") : "No teacher provider is ready.";
+}
+
+/** "Built-in voice — browser speech + inkling-2-mini on Fireworks". */
+function teacherSummary(teacher: TeacherOverview): string {
+	const active = teacher.providers.find((p) => p.id === teacher.active);
+	if (!active) return "none ready";
+	return active.detail ? `${active.label} — ${active.detail}` : active.label;
 }
 
 // ─── Page ───────────────────────────────────────────────────────────────────
@@ -48,14 +64,15 @@ export function QuizTeacher({ initial }: { initial: QuizOverview }) {
 	const [overview, setOverview] = useState(initial);
 	const [active, setActive] = useState<{ mode: Mode; setId?: string; title: string } | null>(null);
 	const refresh = useCallback(async () => setOverview(await api<QuizOverview>("/api/quiz")), []);
-	const defaultMode: Mode = overview.voice.elevenlabs ? "voice" : "handsfree";
+	const defaultMode: Mode = overview.teacher.active ? "teacher" : "handsfree";
+	const inkling = overview.teacher.providers.find((p) => p.id === "inkling");
 
 	if (active) {
 		return (
 			<QuizSession
 				key={`${active.mode}:${active.setId ?? "due"}`}
 				{...active}
-				voiceAvailable={overview.voice.elevenlabs}
+				teacher={overview.teacher}
 				onModeChange={(mode) => setActive({ ...active, mode })}
 				onExit={() => { setActive(null); void refresh(); }}
 			/>
@@ -91,8 +108,9 @@ export function QuizTeacher({ initial }: { initial: QuizOverview }) {
 				))}
 			</section>
 
-			<footer className="text-xs text-muted-foreground/70">
-				Questions: {overview.model ?? "no model key configured"} · Voice: {overview.voice.elevenlabs ? "ElevenLabs agent" : "browser speech (add ELEVENLABS_API_KEY for the full voice teacher)"}
+			<footer className="flex flex-col gap-0.5 text-xs text-muted-foreground/70">
+				<span>Questions: {overview.model ?? "no model key configured"} · Teacher: {teacherSummary(overview.teacher)}</span>
+				{inkling && !inkling.ready && inkling.reason && <span>{inkling.label}: {inkling.reason}</span>}
 			</footer>
 		</div>
 	);
@@ -186,15 +204,15 @@ interface SessionProps {
 	mode: Mode;
 	setId?: string;
 	title: string;
-	voiceAvailable: boolean;
+	teacher: TeacherOverview;
 	onModeChange: (mode: Mode) => void;
 	onExit: () => void;
 }
 
 function QuizSession(props: SessionProps) {
-	const { mode, title, voiceAvailable, onModeChange, onExit } = props;
-	const modes: { id: Mode; label: string; disabled?: boolean }[] = [
-		{ id: "voice", label: "Voice call", disabled: !voiceAvailable },
+	const { mode, title, teacher, onModeChange, onExit } = props;
+	const modes: { id: Mode; label: string; disabled?: string }[] = [
+		{ id: "teacher", label: "Live teacher", disabled: teacher.active ? undefined : teacherUnavailable(teacher) },
 		{ id: "handsfree", label: "Hands-free" },
 		{ id: "text", label: "Text" },
 	];
@@ -208,8 +226,8 @@ function QuizSession(props: SessionProps) {
 							key={m.id}
 							role="tab"
 							aria-selected={m.id === mode}
-							disabled={m.disabled}
-							title={m.disabled ? "Add ELEVENLABS_API_KEY to enable the voice teacher" : undefined}
+							disabled={m.disabled !== undefined}
+							title={m.disabled}
 							onClick={() => onModeChange(m.id)}
 							className={cn("rounded px-2 py-1 text-xs transition-colors disabled:opacity-40", m.id === mode ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent/50")}
 						>{m.label}</button>
@@ -217,126 +235,7 @@ function QuizSession(props: SessionProps) {
 				</div>
 				<Button size="icon-sm" variant="ghost" aria-label="Exit quiz" onClick={onExit}><XIcon /></Button>
 			</div>
-			{mode === "voice" ? <VoiceCall setId={props.setId} onExit={onExit} /> : <TutorLoop setId={props.setId} handsFree={mode === "handsfree"} onExit={onExit} />}
-		</div>
-	);
-}
-
-// ─── ElevenLabs voice call ──────────────────────────────────────────────────
-
-interface Line { role: "agent" | "you"; text: string }
-
-function VoiceCall({ setId, onExit }: { setId?: string; onExit: () => void }) {
-	const [status, setStatus] = useState<"idle" | "connecting" | "connected" | "ended">("idle");
-	const [speaking, setSpeaking] = useState(false);
-	const [lines, setLines] = useState<Line[]>([]);
-	const [queue, setQueue] = useState<QuizVoiceSession["queue"]>([]);
-	const [results, setResults] = useState<Record<string, QuizVerdict>>({});
-	const [error, setError] = useState<string | null>(null);
-	const [startedAt, setStartedAt] = useState<number | null>(null);
-	const [now, setNow] = useState(Date.now());
-	const convo = useRef<{ endSession(): Promise<void> } | null>(null);
-	const scroller = useRef<HTMLDivElement>(null);
-
-	const mounted = useRef(true);
-	const cancelConnect = useRef(false);
-	useEffect(() => {
-		mounted.current = true;
-		return () => { mounted.current = false; void convo.current?.endSession().catch(() => {}); };
-	}, []);
-	useEffect(() => { scroller.current?.scrollTo({ top: scroller.current.scrollHeight }); }, [lines]);
-	useEffect(() => {
-		if (status !== "connected") return;
-		const t = setInterval(() => setNow(Date.now()), 1000);
-		return () => clearInterval(t);
-	}, [status]);
-
-	async function start() {
-		setError(null);
-		setStatus("connecting");
-		cancelConnect.current = false;
-		try {
-			await navigator.mediaDevices.getUserMedia({ audio: true }).then((s) => s.getTracks().forEach((t) => t.stop()));
-			const session = await api<QuizVoiceSession>("/api/quiz/voice", { method: "POST", body: JSON.stringify({ set: setId, limit: 8 }) });
-			setQueue(session.queue);
-			const { Conversation } = await import("@elevenlabs/client");
-			const started = await Conversation.startSession({
-				conversationToken: session.conversationToken,
-				connectionType: "webrtc",
-				overrides: { agent: { prompt: { prompt: session.prompt }, firstMessage: session.firstMessage } },
-				clientTools: {
-					record_answer: async (params: { item_id?: string; verdict?: string }) => {
-						const verdict = String(params.verdict ?? "").toLowerCase() as QuizVerdict;
-						try {
-							const r = await api<{ due: number }>("/api/quiz/answer", { method: "POST", body: JSON.stringify({ itemId: params.item_id, verdict }) });
-							if (params.item_id) setResults((prev) => ({ ...prev, [params.item_id!]: verdict }));
-							return `recorded; ${dueLabel(r.due)}`;
-						} catch (err) {
-							return `not recorded: ${(err as Error).message}`;
-						}
-					},
-				},
-				onConnect: () => { setStatus("connected"); setStartedAt(Date.now()); },
-				onDisconnect: () => { setStatus("ended"); setSpeaking(false); convo.current = null; },
-				onError: (message: unknown) => setError(typeof message === "string" ? message : "voice connection error"),
-				onModeChange: ({ mode }: { mode: string }) => setSpeaking(mode === "speaking"),
-				onMessage: ({ message, source }: { message: string; source: "user" | "ai" }) => setLines((l) => [...l, { role: source === "ai" ? "agent" : "you", text: message }]),
-			});
-			// Left the page while connecting: hang up instead of leaving a live mic behind.
-			if (!mounted.current || cancelConnect.current) {
-				void started.endSession().catch(() => {});
-				if (mounted.current) setStatus("ended");
-				return;
-			}
-			convo.current = started;
-		} catch (err) {
-			setError((err as Error).message);
-			setStatus("idle");
-		}
-	}
-
-	const answered = Object.keys(results).length;
-	const elapsed = startedAt ? Math.floor((now - startedAt) / 1000) : 0;
-
-	return (
-		<div className="flex min-h-0 flex-1 flex-col gap-4">
-			<div className="flex flex-col items-center gap-3 rounded-xl border p-6">
-				<div className={cn("flex size-24 items-center justify-center rounded-full border-2 transition-all", status === "connected" ? (speaking ? "scale-110 border-primary bg-primary/10" : "border-emerald-500 bg-emerald-500/10") : "border-muted")}>
-					{status === "connecting" ? <Loader2Icon className="size-8 animate-spin" /> : speaking ? <Volume2Icon className="size-8" /> : <MicIcon className="size-8" />}
-				</div>
-				<div className="text-sm text-muted-foreground" aria-live="polite">
-					{status === "idle" && "Tap to start the call. Answer out loud; interrupt any time."}
-					{status === "connecting" && "Connecting…"}
-					{status === "connected" && `${speaking ? "Teacher speaking" : "Listening"} · ${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")} · ${answered}/${queue.length} answered`}
-					{status === "ended" && `Call ended · ${answered}/${queue.length} answered`}
-				</div>
-				{status === "connected" || status === "connecting" ? (
-					<Button variant="destructive" onClick={() => { cancelConnect.current = true; void convo.current?.endSession().catch(() => {}); }} data-testid="quiz-voice-end"><PhoneOffIcon />End call</Button>
-				) : status === "ended" ? (
-					<div className="flex gap-2"><Button onClick={start}><RefreshCwIcon />Call again</Button><Button variant="outline" onClick={onExit}>Done</Button></div>
-				) : (
-					<Button onClick={start} data-testid="quiz-voice-start"><PhoneIcon />Start voice quiz</Button>
-				)}
-				{error && <p className="text-sm text-rose-600" role="alert">{error}</p>}
-			</div>
-			{queue.length > 0 && (
-				<ol className="flex flex-col gap-1 text-sm">
-					{queue.map((q, i) => (
-						<li key={q.id} className="flex items-start gap-2">
-							<span className="w-5 shrink-0 text-right text-muted-foreground">{i + 1}.</span>
-							<span className={cn("flex-1", !results[q.id] && "text-muted-foreground")}>{q.question}</span>
-							{results[q.id] && <VerdictChip verdict={results[q.id]!} />}
-						</li>
-					))}
-				</ol>
-			)}
-			{lines.length > 0 && (
-				<div ref={scroller} className="flex max-h-72 flex-col gap-2 overflow-y-auto rounded-lg border p-3 text-sm">
-					{lines.map((l, i) => (
-						<div key={i} className={cn("max-w-[85%] rounded-lg px-3 py-1.5", l.role === "agent" ? "self-start bg-accent" : "self-end bg-primary/10")}>{l.text}</div>
-					))}
-				</div>
-			)}
+			{mode === "teacher" ? <LiveTeacher setId={props.setId} teacher={teacher} onExit={onExit} /> : <TutorLoop setId={props.setId} handsFree={mode === "handsfree"} onExit={onExit} />}
 		</div>
 	);
 }

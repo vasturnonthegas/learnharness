@@ -71,5 +71,8 @@ export { customProviderGet, customProviderMutation } from "./custom-provider-htt
 export { cloudFeatureRefusal, hasWebPageSession, requireWebPageSession, webAuthEnabled } from "./web-auth.ts";
 export { loginResponse, logoutResponse, sessionResponse } from "./auth-http.ts";
 export { ensureBlobHydrated, flushAfterTurnSettles, flushPendingBlobSyncs, keepAliveAndFlush, withBlobPersistence } from "./blob-sync.ts";
-// Voice quiz teacher: sets, FSRS progress, grading, ElevenLabs sessions.
+// Voice quiz teacher: sets, FSRS progress, grading, ElevenLabs agent provisioning.
 export * from "./quiz.ts";
+// Live AI teacher: provider registry, session grants, the record_answer
+// executor and the built-in provider's model turn.
+export * from "./teacher.ts";

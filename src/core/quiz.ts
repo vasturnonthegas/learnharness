@@ -9,6 +9,7 @@
  * Everything here is deterministic and IO-free; fetching, model calls and
  * persistence live in src/server/quiz*.ts.
  */
+import type { TeacherOverview } from "./teacher.ts";
 
 export type QuizVerdict = "correct" | "partial" | "wrong";
 
@@ -331,33 +332,6 @@ export function summarizeSet(set: QuizSet, progress: QuizProgress, now: number, 
 	return { id: set.id, sourceId: set.sourceId, title: set.title, date: set.date, createdAt: set.createdAt, itemCount: set.items.length, seen, due };
 }
 
-// ─── Voice agent prompt ─────────────────────────────────────────────────────
-
-/** The per-session system prompt handed to the voice agent (ElevenLabs override). */
-export function voiceTutorPrompt(queue: QueuedItem[], topic: string): string {
-	const lines = queue.map((q, i) => [
-		`${i + 1}. item_id: ${q.id}${q.kind === "review" ? " (review)" : ""}`,
-		`   Q: ${q.question}`,
-		`   Reference answer: ${q.answer}`,
-		q.explanation ? `   Why: ${q.explanation}` : "",
-	].filter(Boolean).join("\n"));
-	return [
-		"You are Taj's spoken quiz teacher — warm, brisk, a little playful, never condescending.",
-		`Today's material: ${topic}.`,
-		"Run the quiz in order, one question at a time:",
-		"1. Ask the question naturally (you may rephrase slightly for speech). Then stop and wait.",
-		"2. Judge the answer against the reference: correct = has the core idea; partial = on track but missing the key point; wrong = incorrect or doesn't know. Be generous to paraphrase and transcription slips.",
-		"3. IMMEDIATELY call the record_answer tool with that item_id and your verdict, before saying anything else about the answer.",
-		"4. Give ≤ 2 sentences of feedback: on partial/wrong, teach the missing piece using the 'Why' note, then move on; on correct, add one sharpening detail.",
-		"If he asks a follow-up question, answer briefly from the material, then continue. If he says skip, record verdict wrong and move on. If he wants to stop, wrap up.",
-		"After the last question, give a one-sentence recap of what to review and say goodbye.",
-		"Never read item_ids, numbering or the word 'reference' aloud. Keep every turn short — this is a conversation, not a lecture.",
-		"",
-		"Questions:",
-		...lines,
-	].join("\n");
-}
-
 /** GET /api/quiz payload. */
 export interface QuizOverview {
 	sources: { id: string; label: string; description: string; fields: string[] }[];
@@ -366,21 +340,12 @@ export interface QuizOverview {
 	reviewedToday: number;
 	seenTotal: number;
 	model: string | null;
-	voice: { elevenlabs: boolean };
+	teacher: TeacherOverview;
 }
 
 /** GET /api/quiz/session payload. */
 export interface QuizSessionPayload {
 	queue: QueuedItem[];
-	topic: string;
-}
-
-/** POST /api/quiz/voice payload. */
-export interface QuizVoiceSession {
-	conversationToken: string;
-	prompt: string;
-	firstMessage: string;
-	queue: { id: string; question: string; kind: "review" | "new" }[];
 	topic: string;
 }
 

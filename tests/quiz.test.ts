@@ -1,8 +1,9 @@
 /**
  * Voice quiz teacher: pure core (HF Daily parsing, question/grade parsing,
- * session queue, voice prompt) and the server flow (source → generation →
- * cache → FSRS progress → text grading → ElevenLabs provisioning) with faked
- * HTTP. No network, no real keys, a scratch data dir.
+ * session queue) and the server flow (source → generation → cache → FSRS
+ * progress → text grading) with faked HTTP. No network, no real keys, a
+ * scratch data dir. The live teacher (prompt, providers, tools, turns,
+ * ElevenLabs grants) is tests/teacher.test.ts.
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -183,15 +184,6 @@ describe("quiz core — session queue", () => {
 		const reviewOnly = core.buildSessionQueue(sets, progress, { now: 1_000, setId: "set-a", limit: 4, newLimit: 0, isDue });
 		assert.equal(reviewOnly.length, 2);
 	});
-
-	it("voiceTutorPrompt lists every item id with its reference answer and the tool rule", () => {
-		const q = core.buildSessionQueue([mk("set-a", 2, "2026-12-19")], { version: 1, items: {} }, { now: 0, limit: 5, isDue });
-		const prompt = core.voiceTutorPrompt(q, "HF Daily · 2026-12-19");
-		assert.ok(prompt.includes("item_id: set-a#1"));
-		assert.ok(prompt.includes("item_id: set-a#2"));
-		assert.ok(prompt.includes("record_answer"));
-		assert.ok(prompt.includes("HF Daily · 2026-12-19"));
-	});
 });
 
 // ─── Server flow ────────────────────────────────────────────────────────────
@@ -276,7 +268,8 @@ describe("quiz server — HF Daily set generation, caching, progress, grading", 
 		assert.equal(overview.seenTotal, 2);
 		assert.equal(overview.sets[0]!.seen, 2);
 		assert.ok(overview.sources.some((s) => s.id === "hf-daily"));
-		assert.equal(overview.voice.elevenlabs, false);
+		assert.equal(overview.teacher.active, "builtin", "only FIREWORKS_API_KEY is set");
+		assert.deepEqual(overview.teacher.providers.map((p) => `${p.id}:${p.ready}`), ["inkling:false", "elevenlabs:false", "builtin:true"]);
 		assert.throws(() => server.recordAnswer("hf-daily-2026-12-19#999", "correct"), /no quiz item/);
 		assert.throws(() => server.recordAnswer(queue[0]!.id, "great" as never), /verdict/);
 	});
@@ -334,43 +327,8 @@ describe("quiz server — storage safety", () => {
 	});
 });
 
-describe("quiz server — ElevenLabs voice provisioning", () => {
+describe("quiz server — ElevenLabs token mint", () => {
 	it("refuses clearly without a key", async () => {
-		await assert.rejects(server.startVoiceSession({}), /ELEVENLABS_API_KEY/);
-	});
-
-	it("creates the tool + agent once, stores the id, then mints a WebRTC token with a per-session prompt", async () => {
-		process.env.ELEVENLABS_API_KEY = "xi-test";
-		try {
-			const calls: { method: string; url: string; body?: any; key?: string }[] = [];
-			const xiFetch = async (url: string | URL | Request, init?: RequestInit) => {
-				const u = String(url);
-				calls.push({ method: init?.method ?? "GET", url: u, body: init?.body ? JSON.parse(String(init.body)) : undefined, key: (init?.headers as Record<string, string>)["xi-api-key"] });
-				if (u.endsWith("/v1/convai/tools")) return Response.json({ id: "tool_1" });
-				if (u.endsWith("/v1/convai/agents/create")) return Response.json({ agent_id: "agent_1" });
-				if (u.includes("/v1/convai/conversation/token")) return Response.json({ token: "tok_1" });
-				return new Response("?", { status: 404 });
-			};
-			const first = await server.startVoiceSession({ limit: 3 }, { fetcher: xiFetch });
-			assert.equal(first.conversationToken, "tok_1");
-			assert.ok(first.prompt.includes("record_answer"));
-			assert.ok(first.queue.length > 0 && first.queue.length <= 3);
-			assert.ok(first.prompt.includes(`item_id: ${first.queue[0]!.id}`));
-			assert.deepEqual(calls.map((c) => `${c.method} ${new URL(c.url).pathname}`), [
-				"POST /v1/convai/tools", "POST /v1/convai/agents/create", "GET /v1/convai/conversation/token",
-			]);
-			assert.ok(calls.every((c) => c.key === "xi-test"));
-			const agentBody = calls[1]!.body;
-			assert.deepEqual(agentBody.conversation_config.agent.prompt.tool_ids, ["tool_1"]);
-			assert.equal(agentBody.conversation_config.conversation.max_duration_seconds, 600);
-			assert.equal(agentBody.platform_settings.overrides.conversation_config_override.agent.prompt.prompt, true);
-			assert.equal(new URL(calls[2]!.url).searchParams.get("agent_id"), "agent_1");
-
-			calls.length = 0;
-			await server.startVoiceSession({ limit: 3 }, { fetcher: xiFetch });
-			assert.deepEqual(calls.map((c) => new URL(c.url).pathname), ["/v1/convai/conversation/token"], "agent is reused, not re-created");
-		} finally {
-			delete process.env.ELEVENLABS_API_KEY;
-		}
+		await assert.rejects(server.mintVoiceConversationToken(), /ELEVENLABS_API_KEY/);
 	});
 });

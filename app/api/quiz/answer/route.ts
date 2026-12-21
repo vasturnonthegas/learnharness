@@ -1,7 +1,8 @@
 /**
  * POST /api/quiz/answer — body { itemId, verdict: "correct"|"partial"|"wrong", response? }
  *   → 200 { itemId, verdict, due, scheduledDays, reps }.
- * The voice agent's record_answer client tool lands here (plain code, no model call).
+ * Text mode's "Reveal & self-grade" lands here (plain code, no model call).
+ * The live teacher's record_answer goes through /api/quiz/teacher/tool instead.
  */
 import { recordAnswer, withBlobPersistence } from "@/src/server";
 import { isVerdict } from "@/src/core";

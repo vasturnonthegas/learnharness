@@ -1,6 +1,7 @@
 /**
  * GET /api/quiz → the quiz dashboard: sources, generated sets with
- * seen/due counts, totals, the generation model and voice availability.
+ * seen/due counts, totals, the generation model and the live teacher's
+ * providers (which one a new session would use, and why the others cannot).
  */
 import { quizOverview, withBlobPersistence } from "@/src/server";
 import { quizErrorResponse } from "./http";

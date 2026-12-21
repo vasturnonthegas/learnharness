@@ -8,9 +8,10 @@
  *   voice-agent.json    the auto-provisioned ElevenLabs agent/tool ids
  *
  * Model calls are plain fetches to Gemini or Fireworks (one JSON-mode call
- * per set, one tiny call per text-mode grade). The voice agent (ElevenLabs
- * Agents) grades in-conversation and reports through the record_answer
- * client tool, which lands in recordAnswer() below.
+ * per set, one tiny call per text-mode grade). The live teacher
+ * (src/server/teacher.ts) grades in-conversation and reports through its
+ * record_answer tool, which lands in recordAnswer() below; its ElevenLabs
+ * provider uses the agent provisioning and token mint at the end of this file.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -28,7 +29,6 @@ import {
 	parseGrade,
 	summarizeSet,
 	verdictRating,
-	voiceTutorPrompt,
 	DEFAULT_QUESTION_COUNT,
 	type QueuedItem,
 	type QuizItem,
@@ -42,6 +42,7 @@ import {
 } from "../core/quiz.ts";
 import { QUIZ_SOURCES, QuizSourceError, quizSource, type Fetcher, type QuizSourceRequest } from "./quiz-sources.ts";
 import { keyValue } from "./keys.ts";
+import { teacherOverview } from "./teacher.ts";
 import scheduler from "../../plugins/flashcards/src/scheduler.cjs";
 
 export { QuizSourceError } from "./quiz-sources.ts";
@@ -338,7 +339,7 @@ export function quizOverview(now = Date.now()): QuizOverview {
 		reviewedToday,
 		seenTotal: Object.keys(progress.items).length,
 		model: model ? `${model.provider}/${model.id}` : null,
-		voice: { elevenlabs: Boolean(keyValue("ELEVENLABS_API_KEY")) },
+		teacher: teacherOverview(),
 	};
 }
 
@@ -469,20 +470,13 @@ async function provisionVoiceAgent(deps: QuizDeps): Promise<string> {
 	return agent.agent_id;
 }
 
-/** Everything the browser needs to open one voice quiz call. The API key never leaves the server. */
-export async function startVoiceSession(opts: { setId?: string; limit?: number }, deps: QuizDeps = {}) {
-	const { queue, topic } = quizSession(opts);
-	if (!queue.length) throw new QuizSourceError("nothing to quiz — generate a set first", 409);
+/** A short-lived WebRTC conversation token for the quiz agent, provisioning
+ * the agent on first use. The API key never leaves the server. */
+export async function mintVoiceConversationToken(deps: QuizDeps = {}): Promise<string> {
 	const agentId = await ensureVoiceAgent(deps);
 	const key = keyValue("ELEVENLABS_API_KEY")!;
 	const fetcher = deps.fetcher ?? fetch;
 	const token = await xi(fetcher, key, `/v1/convai/conversation/token?agent_id=${encodeURIComponent(agentId)}`) as { token?: string };
 	if (!token.token) throw new VoiceUnavailableError("ElevenLabs returned no conversation token", 502);
-	return {
-		conversationToken: token.token,
-		prompt: voiceTutorPrompt(queue, topic),
-		firstMessage: queue.length === 1 ? "Hey Taj — one question today. Ready?" : `Hey Taj — ${queue.length} questions on ${topic.split(" — ")[0]}. Ready?`,
-		queue: queue.map((q) => ({ id: q.id, question: q.question, kind: q.kind })),
-		topic,
-	};
+	return token.token;
 }
