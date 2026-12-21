@@ -380,7 +380,7 @@ turn(text)   → "thinking" → POST /api/quiz/teacher/turn → onRecorded for e
 
 - Half-duplex on purpose: the mic is closed while the teacher speaks, because the browser's echo cancellation does not cover `speechSynthesis` and the teacher would hear itself.
 - `interrupt()` while speaking: cancel speech, go to listening. `finishUtterance()` while listening: emit now. `sendText()` while speaking or listening: cancel speech or listening and take the text as the turn; false while thinking.
-- Turn failure: report through `onError`, go back to listening (the learner can repeat or type). A 2xx answer that is not a turn result (no `say` string, no `recorded` list: a proxy's page, a server from another version) is a failed turn too, not a crash that leaves the session stuck.
+- Turn failure: report through `onError`, go back to listening (the learner can repeat or type). A 2xx answer that is not a turn result (anything but a `say` string, a boolean `ended` and a `recorded` list of complete results: a proxy's page, a server from another version) is a failed turn too, not a crash that leaves the session stuck or a stray value that hangs up.
 - No speech recognition (Firefox, Electron, mic blocked): one notice, session continues with typed turns and spoken replies.
 - 3 minutes in "listening" with nothing heard: hang up with a notice, so a forgotten tab does not keep the mic open.
 - `stop()` while a turn is in flight: the server may already have written that turn's verdicts, so when the reply arrives its results are still reported through `onRecorded` (the chips must match the disk). Nothing else is emitted after `stop()`: no line, no speech, no phase other than "ended".

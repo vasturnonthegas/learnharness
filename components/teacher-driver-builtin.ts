@@ -17,7 +17,7 @@
  * Speech in, speech out, the turn request and the timers are injected, so
  * the loop is unit-tested with fakes (tests/teacher-driver.test.ts).
  */
-import type { BuiltinTeacherGrant, TeacherTurnMessage, TeacherTurnRequest, TeacherTurnResult } from "@/src/core";
+import { isVerdict, type BuiltinTeacherGrant, type TeacherTurnMessage, type TeacherTurnRequest, type TeacherTurnResult } from "@/src/core";
 import { postJson, type TeacherDriver, type TeacherDriverEvents, type TeacherDriverFactory, type TeacherPhase } from "./teacher-driver";
 import { browserSpeechIn, browserSpeechOut, browserTimers, type SpeechIn, type SpeechOut, type TeacherTimers } from "./teacher-speech";
 
@@ -37,11 +37,16 @@ export const NO_RECOGNITION_NOTICE = "This browser can't hear you: speech recogn
 export const NO_SYNTHESIS_NOTICE = "This browser can't speak, so the teacher's replies appear as text only.";
 export const IDLE_NOTICE = "Hung up after 3 minutes without hearing anything.";
 
-/** What the loop reads from a turn answer: the words to say and the verdicts written. */
+/** A turn answer as the server sends it. Every field the loop and the page read is checked:
+ * a string that is not a boolean in `ended` would hang up, a verdict that is not one would not render. */
 function isTurnResult(value: unknown): value is TeacherTurnResult {
 	if (!value || typeof value !== "object") return false;
-	const { say, recorded } = value as { say?: unknown; recorded?: unknown };
-	return typeof say === "string" && Array.isArray(recorded) && recorded.every((r) => !!r && typeof r === "object" && typeof (r as { itemId?: unknown }).itemId === "string");
+	const { say, recorded, ended } = value as Record<string, unknown>;
+	return typeof say === "string" && typeof ended === "boolean" && Array.isArray(recorded) && recorded.every((entry) => {
+		if (!entry || typeof entry !== "object") return false;
+		const r = entry as Record<string, unknown>;
+		return typeof r.itemId === "string" && isVerdict(r.verdict) && typeof r.due === "number" && typeof r.scheduledDays === "number" && typeof r.reps === "number";
+	});
 }
 
 /** Runs one built-in session with the given speech, transport and timers. */

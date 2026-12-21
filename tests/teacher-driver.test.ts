@@ -373,7 +373,21 @@ test("loop: a failed opening turn reports and listens", async () => {
 
 test("loop: a 2xx answer that is not a teacher turn is a failed turn", async () => {
 	const NOTICE = "Couldn't reach the teacher: the server's answer was not a teacher turn";
-	for (const junk of [{}, null, "<html>", 7, [], { say: "hi" }, { recorded: [] }, { say: 5, recorded: [] }, { say: "hi", recorded: {} }, { say: "hi", recorded: [null] }, { say: "hi", recorded: [{ verdict: "correct" }] }]) {
+	const entry = recordedItem("hf-2026-12-19#1", "correct");
+	const junks: unknown[] = [
+		{}, null, "<html>", 7, [],
+		{ say: "hi" }, { recorded: [], ended: false }, { say: 5, recorded: [], ended: false },
+		{ say: "hi", recorded: {}, ended: false }, { say: "hi", recorded: [null], ended: false },
+		// A string in `ended` would otherwise hang up after speaking.
+		{ say: "hi", recorded: [] }, { say: "hi", recorded: [], ended: "false" },
+		// A recorded entry the page could not show.
+		{ say: "hi", recorded: [{ ...entry, itemId: undefined }], ended: false },
+		{ say: "hi", recorded: [{ ...entry, verdict: "great" }], ended: false },
+		{ say: "hi", recorded: [{ ...entry, verdict: { nested: true } }], ended: false },
+		{ say: "hi", recorded: [{ ...entry, due: "soon" }], ended: false },
+		{ say: "hi", recorded: [entry, { itemId: "hf-2026-12-19#2", verdict: "wrong" }], ended: false },
+	];
+	for (const junk of junks) {
 		const label = JSON.stringify(junk);
 		const { ears, voice, server, log, teacherSays } = session();
 		await teacherSays("What does attention compute?");
