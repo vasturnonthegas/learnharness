@@ -45,7 +45,11 @@ function isTurnResult(value: unknown): value is TeacherTurnResult {
 	return typeof say === "string" && typeof ended === "boolean" && Array.isArray(recorded) && recorded.every((entry) => {
 		if (!entry || typeof entry !== "object") return false;
 		const r = entry as Record<string, unknown>;
-		return typeof r.itemId === "string" && isVerdict(r.verdict) && typeof r.due === "number" && typeof r.scheduledDays === "number" && typeof r.reps === "number";
+		return typeof r.itemId === "string"
+			&& isVerdict(r.verdict)
+			&& typeof r.due === "number" && Number.isFinite(r.due)
+			&& typeof r.scheduledDays === "number" && Number.isFinite(r.scheduledDays)
+			&& typeof r.reps === "number" && Number.isFinite(r.reps);
 	});
 }
 

@@ -50,8 +50,18 @@ for (const key of required) {
 	}
 }
 
-const actor = String(args["actor-agent"]).trim();
-const approver = String(args["approver-human"]).trim();
+const INVISIBLE_RE = /[\u200B-\u200D\u2060\uFEFF\u00AD]/;
+const normalizeId = (raw) => String(raw).normalize("NFKC").trim();
+
+const rawActor = String(args["actor-agent"]);
+const rawApprover = String(args["approver-human"]);
+if (INVISIBLE_RE.test(rawActor) || INVISIBLE_RE.test(rawApprover)) {
+	console.error("Invalid identity: invisible zero-width or soft-hyphen characters are not allowed.");
+	process.exit(2);
+}
+
+const actor = normalizeId(rawActor);
+const approver = normalizeId(rawApprover);
 if (/^pending[-_]/i.test(approver) || approver.toLowerCase() === "true") {
 	console.error("Invalid approver-human: placeholder or unverified approver cannot receive SoD attestation.");
 	process.exit(2);
@@ -67,7 +77,12 @@ if (!Number.isFinite(evalScore) || evalScore < 0 || evalScore > 1) {
 	process.exit(1);
 }
 
-const killSwitchStatus = String(args["kill-switch-status"]).trim().toLowerCase();
+const rawKillSwitch = String(args["kill-switch-status"]);
+if (INVISIBLE_RE.test(rawKillSwitch)) {
+	console.error("Invalid kill-switch-status: invisible characters are not allowed.");
+	process.exit(2);
+}
+const killSwitchStatus = normalizeId(rawKillSwitch).toLowerCase();
 if (killSwitchStatus !== "clear") {
 	console.error(`Kill-switch not verified clear (got "${args["kill-switch-status"]}").`);
 	process.exit(2);

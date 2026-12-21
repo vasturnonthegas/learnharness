@@ -60,19 +60,26 @@ function sanitizeSchedule(raw: unknown): QuizSchedule | null {
 
 function sanitizeHistory(raw: unknown): QuizHistoryEntry[] {
 	if (!Array.isArray(raw)) return [];
-	const out: QuizHistoryEntry[] = [];
+	const byKey = new Map<string, QuizHistoryEntry>();
 	for (const entry of raw) {
 		if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
 		const e = entry as Record<string, unknown>;
 		if (typeof e.at !== "number" || !Number.isFinite(e.at)) continue;
 		if (!isVerdict(e.verdict)) continue;
 		const response = typeof e.response === "string" ? e.response.trim().slice(0, MAX_RESPONSE_CHARS) : "";
-		out.push({
+		const clean: QuizHistoryEntry = {
 			at: e.at,
 			verdict: e.verdict,
 			...(response ? { response } : {}),
-		});
+		};
+		const key = `${clean.at}:${clean.verdict}`;
+		const existing = byKey.get(key);
+		if (!existing || (!existing.response && clean.response)) {
+			byKey.set(key, clean);
+		}
 	}
+	const out = [...byKey.values()];
+	out.sort((x, y) => x.at - y.at);
 	return out.slice(-MAX_HISTORY_ENTRIES);
 }
 
@@ -138,15 +145,16 @@ export function loadLocalTrackProgress(): TrackProgressStore {
 	}
 }
 
-/** Persist a sanitized TrackProgressStore to localStorage (no-op if storage is unavailable). */
-export function saveLocalTrackProgress(store: TrackProgressStore): void {
+/** Persist a sanitized TrackProgressStore to localStorage; returns true only when saved. */
+export function saveLocalTrackProgress(store: TrackProgressStore): boolean {
 	const storage = getStorage();
-	if (!storage) return;
+	if (!storage) return false;
 	const clean = sanitizeTrackProgress(store) ?? emptyStore();
 	try {
 		storage.setItem(STUDY_TRACK_STORAGE_KEY, JSON.stringify(clean));
+		return true;
 	} catch {
-		/* storage denied or quota exceeded */
+		return false;
 	}
 }
 
@@ -184,6 +192,9 @@ export function recordLocalItemVerdict(
 	if (!isSafeKey(itemId) || !isVerdict(verdict)) return store;
 	const ts = Number.isFinite(now) ? now : Date.now();
 	const prior = Object.hasOwn(store.items, itemId) ? store.items[itemId] : undefined;
+	if (prior?.history.some((h) => h.at === ts && h.verdict === verdict)) {
+		return store;
+	}
 	const priorSchedule = prior?.schedule;
 	const schedule: QuizSchedule = {
 		stability: priorSchedule?.stability ?? 1,
@@ -230,8 +241,7 @@ export function importTrackProgressJson(raw: string): TrackProgressStore | null 
 		const parsed: unknown = JSON.parse(raw);
 		const clean = sanitizeTrackProgress(parsed);
 		if (!clean) return null;
-		saveLocalTrackProgress(clean);
-		return clean;
+		return saveLocalTrackProgress(clean) ? clean : null;
 	} catch {
 		return null;
 	}

@@ -174,17 +174,30 @@ function normalizeForMatch(text: string): string {
 		.trim();
 }
 
+function normalizeJoinedHyphens(text: string): string {
+	return text
+		.toLowerCase()
+		.replace(/([a-z0-9])-([a-z0-9])/g, "$1$2")
+		.replace(/[^a-z0-9\s]/g, " ")
+		.replace(/\s+/g, " ")
+		.trim();
+}
+
 function escapeRegex(s: string): string {
 	return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function keywordMatches(normalized: string, rawKeyword: string): boolean {
+function keywordMatches(normalized: string, joined: string, rawKeyword: string): boolean {
 	const kw = normalizeForMatch(rawKeyword);
 	if (!kw) return false;
-	// Phrase match on token boundaries, allowing simple English suffixes on single words >= 4 chars.
-	if (kw.includes(" ")) return normalized.includes(kw);
+	// Phrase match strictly on word boundaries so "low risk" never matches "allow risky".
+	if (kw.includes(" ")) {
+		const phraseRe = new RegExp(`\\b${escapeRegex(kw)}\\b`);
+		return phraseRe.test(normalized) || phraseRe.test(joined);
+	}
 	const pattern = kw.length >= 4 ? `\\b${escapeRegex(kw)}` : `\\b${escapeRegex(kw)}\\b`;
-	return new RegExp(pattern).test(normalized);
+	const re = new RegExp(pattern);
+	return re.test(normalized) || re.test(joined);
 }
 
 /** Deterministic key-point matcher for rubric grading and zero-cost fallback. */
@@ -207,10 +220,11 @@ export function evaluateRubricKeyPoints(
 	}
 
 	const normalized = normalizeForMatch(response);
+	const joined = normalizeJoinedHyphens(response);
 	const matched: RubricKeyPoint[] = [];
 	const missing: RubricKeyPoint[] = [];
 	for (const point of points) {
-		if (point.keywords.some((kw) => keywordMatches(normalized, kw))) matched.push(point);
+		if (point.keywords.some((kw) => keywordMatches(normalized, joined, kw))) matched.push(point);
 		else missing.push(point);
 	}
 	const requiredMissingIds = missing.filter((p) => p.required).map((p) => p.id);
@@ -270,23 +284,31 @@ export function combineHybridVerdict(
 
 function latestHistoryAt(entry: QuizItemProgress | undefined): number {
 	if (!entry) return -1;
-	const fromHistory = entry.history.reduce((max, h) => Math.max(max, Number.isFinite(h.at) ? h.at : -1), -1);
-	const fromSchedule = typeof entry.schedule?.last_review === "number" && Number.isFinite(entry.schedule.last_review)
-		? entry.schedule.last_review
-		: -1;
-	return Math.max(fromHistory, fromSchedule);
+	if (typeof entry.schedule?.last_review === "number" && Number.isFinite(entry.schedule.last_review)) {
+		return entry.schedule.last_review;
+	}
+	const list = Array.isArray(entry.history) ? entry.history : [];
+	return list.reduce((max, h) => {
+		if (!h || typeof h !== "object") return max;
+		return typeof h.at === "number" && Number.isFinite(h.at) ? Math.max(max, h.at) : max;
+	}, -1);
 }
 
-function mergeHistory(a: QuizHistoryEntry[], b: QuizHistoryEntry[]): QuizHistoryEntry[] {
-	const seen = new Set<string>();
-	const out: QuizHistoryEntry[] = [];
-	for (const entry of [...a, ...b]) {
-		if (!entry || typeof entry.at !== "number" || !Number.isFinite(entry.at)) continue;
+function mergeHistory(a: QuizHistoryEntry[] | undefined, b: QuizHistoryEntry[] | undefined): QuizHistoryEntry[] {
+	const byKey = new Map<string, QuizHistoryEntry>();
+	const combined = [...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])];
+	for (const entry of combined) {
+		if (!entry || typeof entry !== "object") continue;
+		if (typeof entry.at !== "number" || !Number.isFinite(entry.at)) continue;
 		const key = `${entry.at}:${entry.verdict}`;
-		if (seen.has(key)) continue;
-		seen.add(key);
-		out.push(entry);
+		const existing = byKey.get(key);
+		if (!existing) {
+			byKey.set(key, entry);
+		} else if (!existing.response && entry.response) {
+			byKey.set(key, entry);
+		}
 	}
+	const out = [...byKey.values()];
 	out.sort((x, y) => x.at - y.at);
 	return out.slice(-20);
 }
@@ -303,14 +325,14 @@ export function mergeProgressRecords(server: QuizProgress, local: TrackProgressS
 		const sEntry = own(server?.items, id);
 		const lEntry = own(local?.items, id);
 		if (sEntry && !lEntry) {
-			items[id] = { schedule: sEntry.schedule, history: [...sEntry.history] };
+			items[id] = { schedule: sEntry.schedule, history: mergeHistory(sEntry.history, []) };
 		} else if (lEntry && !sEntry) {
-			items[id] = { schedule: lEntry.schedule, history: [...lEntry.history] };
+			items[id] = { schedule: lEntry.schedule, history: mergeHistory(lEntry.history, []) };
 		} else if (sEntry && lEntry) {
 			const winner = latestHistoryAt(lEntry) > latestHistoryAt(sEntry) ? lEntry : sEntry;
 			items[id] = {
 				schedule: winner.schedule,
-				history: mergeHistory(sEntry.history ?? [], lEntry.history ?? []),
+				history: mergeHistory(sEntry.history, lEntry.history),
 			};
 		}
 	}

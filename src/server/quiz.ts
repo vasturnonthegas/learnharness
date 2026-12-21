@@ -85,9 +85,12 @@ function readJson<T>(file: string): T | null {
 
 export function readSet(id: string): QuizSet | null {
 	if (!isSetId(id)) return null;
+	// Built-in track modules take precedence so disk files cannot shadow or tamper with them.
+	const builtIn = getTrackModuleSet(id);
+	if (builtIn) return builtIn;
 	const set = readJson<QuizSet>(path.join(/* turbopackIgnore: true */ setsDir(), `${id}.json`));
 	if (set && Array.isArray(set.items)) return set;
-	return getTrackModuleSet(id) ?? null;
+	return null;
 }
 
 export function listSets(): QuizSet[] {
@@ -99,7 +102,9 @@ export function listSets(): QuizSet[] {
 	}
 	return names
 		.filter((n) => n.endsWith(".json"))
-		.map((n) => readSet(n.slice(0, -5)))
+		.map((n) => n.slice(0, -5))
+		.filter((id) => !getTrackModuleSet(id))
+		.map((id) => readSet(id))
 		.filter((s): s is QuizSet => s !== null)
 		.sort((a, b) => (b.date ?? "").localeCompare(a.date ?? "") || b.createdAt - a.createdAt);
 }
@@ -108,6 +113,7 @@ export function listSets(): QuizSet[] {
  * item ids, so stale schedules must not carry over to new questions). */
 export function deleteSet(id: string): boolean {
 	if (!isSetId(id)) return false;
+	if (getTrackModuleSet(id)) return false;
 	const file = path.join(/* turbopackIgnore: true */ setsDir(), `${id}.json`);
 	if (!fs.existsSync(file)) return false;
 	const progress = readProgress();
@@ -140,7 +146,7 @@ export function readProgress(): QuizProgress {
 	} catch (err) {
 		throw new QuizStorageError(`quiz progress is corrupt: ${(err as Error).message}`);
 	}
-	if (p?.version !== 1 || !p.items || typeof p.items !== "object") throw new QuizStorageError("quiz progress has an unknown shape");
+	if (p?.version !== 1 || !p.items || typeof p.items !== "object" || Array.isArray(p.items)) throw new QuizStorageError("quiz progress has an unknown shape");
 	return p;
 }
 
@@ -154,6 +160,12 @@ export interface ModelRef {
 const DEFAULT_GEMINI = "gemini-3.5-flash";
 const DEFAULT_FIREWORKS = "accounts/fireworks/models/deepseek-v4p1-flash";
 
+function usableKey(raw: string | undefined): boolean {
+	if (!raw) return false;
+	const safe = headerSafe(raw);
+	return safe !== null && safe.length > 0;
+}
+
 /** LH_QUIZ_MODEL ("google/<id>" | "fireworks/<id>") wins; else Gemini if keyed, else Fireworks. */
 export function quizModel(env: Record<string, string | undefined> = process.env, key: (id: string) => string | undefined = keyValue): ModelRef | null {
 	const override = env.LH_QUIZ_MODEL?.trim();
@@ -163,8 +175,8 @@ export function quizModel(env: Record<string, string | undefined> = process.env,
 		const id = override.slice(slash + 1);
 		if ((provider === "google" || provider === "fireworks") && id) return { provider, id };
 	}
-	if (key("GEMINI_API_KEY")) return { provider: "google", id: DEFAULT_GEMINI };
-	if (key("FIREWORKS_API_KEY")) return { provider: "fireworks", id: DEFAULT_FIREWORKS };
+	if (usableKey(key("GEMINI_API_KEY"))) return { provider: "google", id: DEFAULT_GEMINI };
+	if (usableKey(key("FIREWORKS_API_KEY"))) return { provider: "fireworks", id: DEFAULT_FIREWORKS };
 	return null;
 }
 
@@ -249,21 +261,32 @@ export async function callJsonModel(
 	let text = "";
 	let inputTokens: number | undefined;
 	let outputTokens: number | undefined;
+	const timeoutMs = opts.timeoutMs ?? 100_000;
 	if (model.provider === "google") {
-		const key = keyValue("GEMINI_API_KEY");
-		if (!key) throw new QuizModelError("GEMINI_API_KEY missing", 503);
-		const res = await fetcher(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model.id)}:generateContent`, {
-			method: "POST",
-			headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-			body: JSON.stringify({
-				systemInstruction: { parts: [{ text: prompt.system }] },
-				contents: [{ role: "user", parts: [{ text: prompt.user }] }],
-				generationConfig: { responseMimeType: "application/json", temperature, maxOutputTokens: maxTokens },
-			}),
-			signal: AbortSignal.timeout(opts.timeoutMs ?? 100_000),
-		});
-		if (!res.ok) throw new QuizModelError(`Gemini ${model.id} answered ${res.status}: ${upstreamExcerpt(await res.text())}`);
-		const data = await res.json() as {
+		const key = headerSafe(keyValue("GEMINI_API_KEY") ?? "");
+		if (key === "") throw new QuizModelError("GEMINI_API_KEY missing", 503);
+		if (key === null) throw new QuizModelError("GEMINI_API_KEY cannot be sent: it holds a line break or another character a request header cannot carry. Paste the key again.", 503);
+		let res: Response;
+		let bodyText: string;
+		try {
+			res = await fetcher(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model.id)}:generateContent`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+				body: JSON.stringify({
+					systemInstruction: { parts: [{ text: prompt.system }] },
+					contents: [{ role: "user", parts: [{ text: prompt.user }] }],
+					generationConfig: { responseMimeType: "application/json", temperature, maxOutputTokens: maxTokens },
+				}),
+				signal: AbortSignal.timeout(timeoutMs),
+			});
+			bodyText = await res.text();
+		} catch (err) {
+			const { timedOut, why } = fetchFailure(err);
+			if (timedOut) throw new QuizModelError(`Gemini ${model.id} did not answer within ${timeoutMs / 1000}s`, 504);
+			throw new QuizModelError(`Gemini ${model.id} request failed: ${why}`);
+		}
+		if (!res.ok) throw new QuizModelError(`Gemini ${model.id} answered ${res.status}: ${upstreamExcerpt(bodyText)}`);
+		const data = JSON.parse(bodyText) as {
 			candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
 			usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
 		};
@@ -271,22 +294,32 @@ export async function callJsonModel(
 		inputTokens = data.usageMetadata?.promptTokenCount;
 		outputTokens = data.usageMetadata?.candidatesTokenCount;
 	} else {
-		const key = keyValue("FIREWORKS_API_KEY");
-		if (!key) throw new QuizModelError("FIREWORKS_API_KEY missing", 503);
-		const res = await fetcher("https://api.fireworks.ai/inference/v1/chat/completions", {
-			method: "POST",
-			headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}`, "User-Agent": "learnharness-quiz/1.0" },
-			body: JSON.stringify({
-				model: model.id,
-				messages: [{ role: "system", content: prompt.system }, { role: "user", content: prompt.user }],
-				response_format: { type: "json_object" },
-				temperature,
-				max_tokens: maxTokens,
-			}),
-			signal: AbortSignal.timeout(opts.timeoutMs ?? 100_000),
-		});
-		if (!res.ok) throw new QuizModelError(`Fireworks ${model.id} answered ${res.status}: ${upstreamExcerpt(await res.text())}`);
-		const data = await res.json() as {
+		const key = headerSafe(keyValue("FIREWORKS_API_KEY") ?? "");
+		if (key === "") throw new QuizModelError("FIREWORKS_API_KEY missing", 503);
+		if (key === null) throw new QuizModelError("FIREWORKS_API_KEY cannot be sent: it holds a line break or another character a request header cannot carry. Paste the key again.", 503);
+		let res: Response;
+		let bodyText: string;
+		try {
+			res = await fetcher("https://api.fireworks.ai/inference/v1/chat/completions", {
+				method: "POST",
+				headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}`, "User-Agent": "learnharness-quiz/1.0" },
+				body: JSON.stringify({
+					model: model.id,
+					messages: [{ role: "system", content: prompt.system }, { role: "user", content: prompt.user }],
+					response_format: { type: "json_object" },
+					temperature,
+					max_tokens: maxTokens,
+				}),
+				signal: AbortSignal.timeout(timeoutMs),
+			});
+			bodyText = await res.text();
+		} catch (err) {
+			const { timedOut, why } = fetchFailure(err);
+			if (timedOut) throw new QuizModelError(`Fireworks ${model.id} did not answer within ${timeoutMs / 1000}s`, 504);
+			throw new QuizModelError(`Fireworks ${model.id} request failed: ${why}`);
+		}
+		if (!res.ok) throw new QuizModelError(`Fireworks ${model.id} answered ${res.status}: ${upstreamExcerpt(bodyText)}`);
+		const data = JSON.parse(bodyText) as {
 			choices?: { message?: { content?: string } }[];
 			usage?: { prompt_tokens?: number; completion_tokens?: number };
 		};

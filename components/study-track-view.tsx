@@ -116,8 +116,11 @@ function mergeTrackOverview(
 	serverOverview: StudyTrackOverview | undefined,
 	localProgress: TrackProgressStore,
 	now: number,
+	progressStore: ProgressStoreMode,
 ): StudyTrackOverview {
 	const localOverview = summarizeStudyTrack(track, localProgress, now, simpleIsDue);
+	if (progressStore === "local") return localOverview;
+	if (progressStore === "server" && serverOverview) return serverOverview;
 	const serverByModId = new Map((serverOverview?.modules ?? []).map((m) => [m.id, m]));
 
 	const modules: TrackModuleProgressSummary[] = track.modules.map((mod, idx) => {
@@ -254,8 +257,8 @@ export function StudyTrackView({ tracks, serverTrackConfig, teacher, onRefreshOv
 
 	const mergedOverview = useMemo(() => {
 		if (!track) return serverOverview ?? null;
-		return mergeTrackOverview(track, serverOverview, localProgress, now);
-	}, [track, serverOverview, localProgress, now]);
+		return mergeTrackOverview(track, serverOverview, localProgress, now, serverTrackConfig.progressStore);
+	}, [track, serverOverview, localProgress, now, serverTrackConfig.progressStore]);
 
 	const openModule = useCallback((mod: StudyTrackModule, initialTab: ModuleTab = "lesson") => {
 		setActiveModuleId(mod.id);

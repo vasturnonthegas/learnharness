@@ -285,7 +285,7 @@ export function parseGrade(raw: unknown): { verdict: QuizVerdict; feedback: stri
 
 /** Plain-code shortcut: an empty or "don't know" answer is wrong without a model call. */
 export function obviousMiss(response: string): boolean {
-	const t = response.toLowerCase().replace(/[^a-z' ]/g, " ").replace(/\s+/g, " ").trim();
+	const t = response.toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/[^a-z0-9' ]/g, " ").replace(/\s+/g, " ").trim();
 	return t === "" || /^(i )?(don'?t|do not) (know|remember)( it)?$/.test(t) || t === "no idea" || t === "skip" || t === "pass";
 }
 

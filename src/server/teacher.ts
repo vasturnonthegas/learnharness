@@ -408,6 +408,7 @@ export async function teacherTurn(request: TeacherTurnRequest, deps: TeacherDeps
 	});
 	const said: string[] = [];
 	const recorded: TeacherRecorded[] = [];
+	const recordedThisTurn = new Set<string>();
 	let ended = false;
 	/** Something failed after this turn had already written a verdict. */
 	let cutShort = false;
@@ -448,6 +449,7 @@ export async function teacherTurn(request: TeacherTurnRequest, deps: TeacherDeps
 			}
 			if (result.recorded) {
 				recorded.push(result.recorded);
+				recordedThisTurn.add(result.recorded.itemId);
 				if (!isProtoKey(result.recorded.itemId)) mergedStatus[result.recorded.itemId] = result.recorded.verdict;
 			}
 			if (result.ended) ended = true;
@@ -468,7 +470,7 @@ export async function teacherTurn(request: TeacherTurnRequest, deps: TeacherDeps
 	let complete = false;
 	try {
 		const status = sessionStatus(ids, startedAt);
-		complete = ids.every((id) => Boolean(own(status, id) ?? (request.recordedVerdicts ? own(mergedStatus, id) : undefined)));
+		complete = ids.every((id) => Boolean(own(status, id) ?? (request.recordedVerdicts ? own(mergedStatus, id) : undefined) ?? (recordedThisTurn.has(id) ? "recorded" : undefined)));
 	} catch (err) {
 		if (!recorded.length) throw err;
 	}
