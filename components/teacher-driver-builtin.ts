@@ -37,6 +37,13 @@ export const NO_RECOGNITION_NOTICE = "This browser can't hear you: speech recogn
 export const NO_SYNTHESIS_NOTICE = "This browser can't speak, so the teacher's replies appear as text only.";
 export const IDLE_NOTICE = "Hung up after 3 minutes without hearing anything.";
 
+/** What the loop reads from a turn answer: the words to say and the verdicts written. */
+function isTurnResult(value: unknown): value is TeacherTurnResult {
+	if (!value || typeof value !== "object") return false;
+	const { say, recorded } = value as { say?: unknown; recorded?: unknown };
+	return typeof say === "string" && Array.isArray(recorded) && recorded.every((r) => !!r && typeof r === "object" && typeof (r as { itemId?: unknown }).itemId === "string");
+}
+
 /** Runs one built-in session with the given speech, transport and timers. */
 export function runBuiltinTeacher(grant: BuiltinTeacherGrant, events: TeacherDriverEvents, deps: BuiltinTeacherDeps): TeacherDriver {
 	const { speechIn, speechOut, postTurn, timers } = deps;
@@ -77,6 +84,8 @@ export function runBuiltinTeacher(grant: BuiltinTeacherGrant, events: TeacherDri
 		let result: TeacherTurnResult;
 		try {
 			result = await postTurn({ startedAt: grant.startedAt, queue, topic: grant.topic, history: [...history], text });
+			// A 2xx answer that is not a turn (a proxy's page, a server from another version) is a failed turn too.
+			if (!isTurnResult(result)) throw new Error("the server's answer was not a teacher turn");
 		} catch (err) {
 			if (stopped) return;
 			events.onError(`Couldn't reach the teacher: ${err instanceof Error ? err.message : String(err)}`);

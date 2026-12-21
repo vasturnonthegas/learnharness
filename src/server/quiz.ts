@@ -169,9 +169,30 @@ export interface JsonCallResult {
 	outputTokens?: number;
 }
 
+/** Keys this module sends upstream. Their live values never belong in an error message. */
+const SECRET_KEY_IDS = ["FIREWORKS_API_KEY", "GEMINI_API_KEY", "ELEVENLABS_API_KEY", "INKLING_API_KEY"] as const;
+
+/** `text` with every live key value replaced by "[redacted]". Error messages
+ * reach the browser (quizErrorResponse), and a provider can quote the key
+ * back: a 401 body that echoes it, a platform error that prints the header. */
+export function redactSecrets(text: string): string {
+	let out = text;
+	for (const id of SECRET_KEY_IDS) {
+		// Trimmed: fetch drops whitespace at the ends of a header value, so that is the form an echo carries.
+		const value = keyValue(id)?.trim();
+		// Short values are skipped: replacing them would shred ordinary words and map out the key.
+		if (value && value.length >= 8) out = out.replaceAll(value, "[redacted]");
+	}
+	return out;
+}
+
+/** The start of a provider's error body for an error message: redacted before
+ * it is cut, so a key that straddles the cut cannot leave its first half behind. */
+export const upstreamExcerpt = (body: string): string => redactSecrets(body).slice(0, 300);
+
 export class QuizModelError extends Error {
 	constructor(message: string, readonly status = 502) {
-		super(message);
+		super(redactSecrets(message));
 	}
 }
 
@@ -201,7 +222,7 @@ export async function callJsonModel(
 			}),
 			signal: AbortSignal.timeout(opts.timeoutMs ?? 100_000),
 		});
-		if (!res.ok) throw new QuizModelError(`Gemini ${model.id} answered ${res.status}: ${(await res.text()).slice(0, 300)}`);
+		if (!res.ok) throw new QuizModelError(`Gemini ${model.id} answered ${res.status}: ${upstreamExcerpt(await res.text())}`);
 		const data = await res.json() as {
 			candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
 			usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
@@ -224,7 +245,7 @@ export async function callJsonModel(
 			}),
 			signal: AbortSignal.timeout(opts.timeoutMs ?? 100_000),
 		});
-		if (!res.ok) throw new QuizModelError(`Fireworks ${model.id} answered ${res.status}: ${(await res.text()).slice(0, 300)}`);
+		if (!res.ok) throw new QuizModelError(`Fireworks ${model.id} answered ${res.status}: ${upstreamExcerpt(await res.text())}`);
 		const data = await res.json() as {
 			choices?: { message?: { content?: string } }[];
 			usage?: { prompt_tokens?: number; completion_tokens?: number };
@@ -387,7 +408,7 @@ interface StoredAgent {
 
 export class VoiceUnavailableError extends Error {
 	constructor(message: string, readonly status = 503) {
-		super(message);
+		super(redactSecrets(message));
 	}
 }
 
@@ -441,7 +462,7 @@ async function xi(fetcher: Fetcher, key: string, pathname: string, init: Request
 		signal: AbortSignal.timeout(20_000),
 	});
 	const text = await res.text();
-	if (!res.ok) throw new VoiceUnavailableError(`ElevenLabs ${init.method ?? "GET"} ${pathname.split("?")[0]} answered ${res.status}: ${text.slice(0, 300)}`, 502);
+	if (!res.ok) throw new VoiceUnavailableError(`ElevenLabs ${init.method ?? "GET"} ${pathname.split("?")[0]} answered ${res.status}: ${upstreamExcerpt(text)}`, 502);
 	return text ? JSON.parse(text) : {};
 }
 

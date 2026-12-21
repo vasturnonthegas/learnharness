@@ -41,6 +41,7 @@ import {
 	readProgress,
 	readSet,
 	recordAnswer,
+	upstreamExcerpt,
 	VoiceUnavailableError,
 	type QuizDeps,
 } from "./quiz.ts";
@@ -183,10 +184,15 @@ export async function startTeacherSession(opts: { setId?: string; limit?: number
 
 // ─── Tool executor ──────────────────────────────────────────────────────────
 
+/** A record's own entry. Ids arrive from the browser, and one spelled like an
+ * Object.prototype member ("constructor", "toString") must read as absent, not
+ * as that member. */
+const own = <T>(record: Record<string, T>, key: string): T | undefined => (Object.hasOwn(record, key) ? record[key] : undefined);
+
 function statusFrom(progress: QuizProgress, queueIds: readonly string[], startedAt: number): Record<string, QuizVerdict> {
 	const status: Record<string, QuizVerdict> = {};
 	for (const id of queueIds) {
-		const entry = progress.items[id]?.history.findLast((h) => h.at >= startedAt);
+		const entry = own(progress.items, id)?.history.findLast((h) => h.at >= startedAt);
 		if (entry) status[id] = entry.verdict;
 	}
 	return status;
@@ -221,11 +227,11 @@ export function runTeacherTool(ctx: TeacherToolContext, deps: TeacherDeps = {}):
 	if ("error" in args) return { ok: false, message: `error: ${args.error}` };
 	if (!ctx.queue.includes(args.itemId)) return { ok: false, message: `error: "${args.itemId}" is not one of this session's items; use an item_id exactly as listed` };
 	const status = sessionStatus(ctx.queue, ctx.startedAt);
-	const prior = status[args.itemId];
+	const prior = own(status, args.itemId);
 	if (prior) return { ok: true, message: `already recorded as ${prior} this session; do not record it again` };
 	const now = (deps.now ?? Date.now)();
 	const recorded = recordAnswer(args.itemId, args.verdict, ctx.response, now);
-	const last = ctx.queue.every((id) => id === args.itemId || status[id]);
+	const last = ctx.queue.every((id) => id === args.itemId || own(status, id));
 	const hint = last ? `. That was the last item. ${ctx.canEndSession ? "Call end_session now." : "Wrap up now."}` : "";
 	return { ok: true, message: `recorded; next review ${nextReview(recorded, now)}${hint}`, recorded };
 }
@@ -257,6 +263,14 @@ interface ModelReply {
 	toolCalls: ToolCall[];
 }
 
+/** True when fetch would refuse `key` inside a header value: a NUL or a line
+ * break in it, or a character past Latin-1. Whitespace at the ends is fine;
+ * fetch drops it. */
+function unsendable(key: string): boolean {
+	const sent = key.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, "");
+	return sent.includes("\0") || /[\r\n\u0100-\uffff]/.test(sent);
+}
+
 /** One non-streamed chat completion. reasoning_content is never read, so it is never sent back. */
 async function callTeacherModel(
 	messages: ChatMessage[],
@@ -264,6 +278,8 @@ async function callTeacherModel(
 ): Promise<ModelReply> {
 	const key = keyValue("FIREWORKS_API_KEY");
 	if (!key) throw new QuizModelError("FIREWORKS_API_KEY missing", 503);
+	// Refused here, before any request: the platform's own error for such a header quotes the whole key.
+	if (unsendable(key)) throw new QuizModelError("FIREWORKS_API_KEY cannot be sent: it holds a line break or another character a request header cannot carry. Paste the key again.", 503);
 	let res: Response;
 	let text: string;
 	try {
@@ -286,14 +302,15 @@ async function callTeacherModel(
 		if ((err as Error).name === "TimeoutError") throw new QuizModelError(`Fireworks ${opts.modelId} did not answer within ${MODEL_TIMEOUT_MS / 1000}s`, 504);
 		throw new QuizModelError(`Fireworks ${opts.modelId} request failed: ${(err as Error).message}`);
 	}
-	if (!res.ok) throw new QuizModelError(`Fireworks ${opts.modelId} answered ${res.status}: ${text.slice(0, 300)}`);
-	let data: { choices?: { message?: { content?: unknown; tool_calls?: unknown } }[] };
+	if (!res.ok) throw new QuizModelError(`Fireworks ${opts.modelId} answered ${res.status}: ${upstreamExcerpt(text)}`);
+	// Any JSON value can arrive with a 200 (null, a number, a list): one without a message reads as an empty reply.
+	let data: { choices?: { message?: { content?: unknown; tool_calls?: unknown } }[] } | null;
 	try {
 		data = JSON.parse(text);
 	} catch {
 		throw new QuizModelError(`Fireworks ${opts.modelId} returned unparseable JSON`);
 	}
-	const message = data.choices?.[0]?.message;
+	const message = data?.choices?.[0]?.message;
 	const rawCalls: unknown[] = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
 	const toolCalls = rawCalls.map((raw, i): ToolCall => {
 		const call = (raw ?? {}) as { id?: unknown; function?: { name?: unknown; arguments?: unknown } };
@@ -321,7 +338,7 @@ function sessionItems(ids: readonly string[], startedAt: number, progress: QuizP
 		const set = sets.get(setId);
 		const item = set?.items.find((i) => i.id === id);
 		if (!set || !item) return null;
-		const review = progress.items[id]?.history.some((h) => h.at < startedAt) ?? false;
+		const review = own(progress.items, id)?.history.some((h) => h.at < startedAt) ?? false;
 		items.push({ ...item, setId: set.id, kind: review ? "review" : "new" });
 	}
 	return items;
@@ -407,9 +424,17 @@ export async function teacherTurn(request: TeacherTurnRequest, deps: TeacherDeps
 		}
 	}
 	if (!say) say = LOST_THREAD;
-	const status = sessionStatus(ids, startedAt);
+	// The closing read can fail too (the store turned unreadable mid-turn). With a verdict
+	// already written the turn still answers; whether the session is complete is then unknown.
+	let complete = false;
+	try {
+		const status = sessionStatus(ids, startedAt);
+		complete = ids.every((id) => own(status, id));
+	} catch (err) {
+		if (!recorded.length) throw err;
+	}
 	// Cut short, the goodbye was never spoken: the session stays open so the next turn can end it properly.
-	return { say, recorded, ended: ended && !cutShort, complete: ids.every((id) => status[id]) };
+	return { say, recorded, ended: ended && !cutShort, complete };
 }
 
 // ─── Request bodies ─────────────────────────────────────────────────────────

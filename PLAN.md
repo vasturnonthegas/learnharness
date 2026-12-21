@@ -225,6 +225,8 @@ end_session    {}                                                             //
 
 Argument parsing is lenient on purpose, because the caller is a model: `args` may be an object or a JSON string, `item_id` is trimmed before matching, and `verdict` is trimmed and matched case-insensitively (`" Correct "` records `correct`). Anything else is one of the two error rows above.
 
+Ids are data, never property names: the queue arrives from the browser, so an id spelled like an `Object.prototype` member (`constructor`, `toString`) is looked up as an own key only. It has no verdict (`sessionStatus` leaves it out) and no item, so recording it answers like any other id whose item is gone (404).
+
 ### 4.3 Teacher prompt
 
 `teacherPrompt()` returns exactly this, with the two marked variations:
@@ -272,7 +274,9 @@ Tested against Inkling 2 Mini over six scripted conversations: correct / vague-t
 - Messages: system = `teacherPrompt(queue items, topic, { canEndSession: true, status })`; then the history (teacher → `assistant`, learner → `user`; last 24 entries, each clipped to 1,200 characters); then `user` = the learner's text, or `TEACHER_OPENING_CUE` when `text` is null.
 - Loop, at most 4 model calls: collect `content`; if the reply has tool calls, run each through `runTeacherTool`, append the assistant message and the tool results, call again; stop when a reply has no tool calls.
 - Never silent: if nothing was said after the loop, make one more call with `tool_choice: "none"`; if that is empty too, `say` is "Sorry, I lost my thread. Could you say that again?".
-- Never drops a written verdict: a failure — the model (HTTP error, timeout) or a tool call that throws (its item was deleted mid-turn, a failed write) — is an error only while this turn has written nothing. Once a verdict is on disk, the turn makes no further model call and returns that verdict with whatever was already said (or the lost-thread line) and `ended: false`, so the browser's chips still match the disk and the next turn can end the session properly.
+- Never drops a written verdict: a failure — the model (HTTP error, timeout) or a tool call that throws (its item was deleted mid-turn, a failed write) — is an error only while this turn has written nothing. Once a verdict is on disk, the turn makes no further model call and returns that verdict with whatever was already said (or the lost-thread line) and `ended: false`, so the browser's chips still match the disk and the next turn can end the session properly. The same holds for the turn's closing read of the session status: if the store has turned unreadable by then, a turn that wrote a verdict still returns it, with `complete: false` because completeness is unknown.
+- A 200 whose body is not a chat completion (`null`, a number, a list, no `choices`) is an empty reply, the same as `{}`: it gets the tool-free retry and then the lost-thread line.
+- No key in an error: error messages reach the browser, and a provider can quote the key back (a 401 body that echoes it, a platform error that prints the `Authorization` header). The live values of the model and voice keys are replaced with `[redacted]` in every model and voice error, and a provider's error body is redacted before it is cut to 300 characters, so a key that straddles the cut leaves nothing behind. A `FIREWORKS_API_KEY` that cannot be a header value (a line break or NUL inside it, a character past Latin-1) is refused with 503 before any request, in words that do not quote it. Whitespace at the ends is not a reason to refuse: `fetch` drops it.
 - `say` is the collected content joined with spaces and passed through `sanitizeSpeech`. `reasoning_content` is ignored and never sent back.
 - Validation: `queue` is 1–25 ids that all exist, else 409 "this session is out of date — start a new one"; `text` at most 4,000 characters (413 beyond that) and never blank (400 — only `null` opens a session).
 - The learner's text is stored as the history `response` on a recorded item (existing 500-character clip).
@@ -376,7 +380,7 @@ turn(text)   → "thinking" → POST /api/quiz/teacher/turn → onRecorded for e
 
 - Half-duplex on purpose: the mic is closed while the teacher speaks, because the browser's echo cancellation does not cover `speechSynthesis` and the teacher would hear itself.
 - `interrupt()` while speaking: cancel speech, go to listening. `finishUtterance()` while listening: emit now. `sendText()` while speaking or listening: cancel speech or listening and take the text as the turn; false while thinking.
-- Turn failure: report through `onError`, go back to listening (the learner can repeat or type).
+- Turn failure: report through `onError`, go back to listening (the learner can repeat or type). A 2xx answer that is not a turn result (no `say` string, no `recorded` list: a proxy's page, a server from another version) is a failed turn too, not a crash that leaves the session stuck.
 - No speech recognition (Firefox, Electron, mic blocked): one notice, session continues with typed turns and spoken replies.
 - 3 minutes in "listening" with nothing heard: hang up with a notice, so a forgotten tab does not keep the mic open.
 - `stop()` while a turn is in flight: the server may already have written that turn's verdicts, so when the reply arrives its results are still reported through `onRecorded` (the chips must match the disk). Nothing else is emitted after `stop()`: no line, no speech, no phase other than "ended".
@@ -505,7 +509,7 @@ Owns: `components/teacher-driver.ts`, `components/teacher-driver-builtin.ts`, `c
 
 ### Gate
 
-`npm run typecheck` 0 errors, `npm run lint` 0, `npm run build` succeeds. `npm test`: 6,070 tests, 6,067 pass, 2 skipped, 1 failure that exists before this branch and is unrelated (`tests/chatgpt-dev-ipc.test.ts`, "desktop catalog GET…"). The four feature test files hold 116 tests, all passing.
+`npm run typecheck` 0 errors, `npm run lint` 0, `npm run build` succeeds. `npm test`: 6,077 tests, 6,074 pass, 2 skipped, 1 failure that exists before this branch and is unrelated (`tests/chatgpt-dev-ipc.test.ts`, "desktop catalog GET…"). The four feature test files hold 123 tests, all passing.
 
 ### Real model over HTTP (dev server, scratch data dir, live Inkling 2 Mini)
 
@@ -524,6 +528,22 @@ The page was driven by clicks and keystrokes. What the learner says was injected
 - A spoken answer survives the recognizer ending by itself mid-sentence and becomes one transcript line; the pause setting ended the turn after 1.27 s (set to 1.2 s); "I'm done" ended it in 21 ms.
 - Interrupt stops the teacher and opens the mic; typing while the teacher speaks cuts it off and takes the turn.
 - All eight items got a verdict chip and a next-review label, the teacher ended the session itself, the mic was released, and disk matched the chips with exactly one record per item and nothing written outside the queue.
+
+### When the model provider fails (same real server, real Chrome, real Fireworks endpoint)
+
+With a key the provider rejects (Fireworks answered 401), 28 of 28 checks passed:
+
+- A session still opens (a grant needs no model call). `POST /api/quiz/teacher/turn` answers 502 in 0.6 s with `Fireworks accounts/fireworks/models/inkling-2-mini answered 401: …`. Nothing is written to progress, and the key appears nowhere: not in the overview, the grant, the error or the page.
+- In Chrome the failure is shown as text ("Couldn't reach the teacher: …") and nothing is spoken. The session stays open and listening. Five failed turns in a row each reach the server and are refused, the list of notices never grows past three, and End hangs up and releases the microphone.
+
+With no key at all, 16 of 16 checks passed:
+
+- The overview reports no active teacher and "Add FIREWORKS_API_KEY to run the built-in teacher." Opening a session is 503 with every provider's reason; a turn sent anyway is 503 "FIREWORKS_API_KEY missing".
+- In Chrome the Live teacher tab is disabled with those reasons as its tooltip, the quiz opens in Hands-free instead, and the page never calls the teacher routes.
+
+Not covered live: an unreachable provider (DNS, network) and the 20-second timeout. Both are covered only by unit tests that fault the injected fetcher.
+
+Rough edge: the notice carries the provider's raw JSON body, including its request id (the app's existing convention for model errors), so repeated failures do not collapse into one line. They are capped at three.
 
 ### What could not be verified on this machine
 

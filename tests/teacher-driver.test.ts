@@ -121,6 +121,12 @@ function fakeServer() {
 			assert.ok(next, "no turn is waiting");
 			next.reject(new Error(message));
 		},
+		/** A 2xx answer with any body at all. */
+		answer(body: unknown) {
+			const next = waiting.shift();
+			assert.ok(next, "no turn is waiting");
+			next.resolve(body as TeacherTurnResult);
+		},
 		get waiting() { return waiting.length; },
 	};
 }
@@ -361,6 +367,32 @@ test("loop: a failed opening turn reports and listens", async () => {
 	server.fail("this session is out of date — start a new one");
 	await flush();
 	assert.match(log.errors[0]!, /out of date/);
+	assert.equal(log.phase(), "listening");
+	assert.equal(ears.calls.listen, 1);
+});
+
+test("loop: a 2xx answer that is not a teacher turn is a failed turn", async () => {
+	const NOTICE = "Couldn't reach the teacher: the server's answer was not a teacher turn";
+	for (const junk of [{}, null, "<html>", 7, [], { say: "hi" }, { recorded: [] }, { say: 5, recorded: [] }, { say: "hi", recorded: {} }, { say: "hi", recorded: [null] }, { say: "hi", recorded: [{ verdict: "correct" }] }]) {
+		const label = JSON.stringify(junk);
+		const { ears, voice, server, log, teacherSays } = session();
+		await teacherSays("What does attention compute?");
+		ears.utter("weighted sums");
+		server.answer(junk);
+		await flush();
+		assert.deepEqual(log.errors, [NOTICE], label);
+		assert.equal(log.phase(), "listening", label);
+		assert.equal(ears.calls.listen, 2, label);
+		assert.deepEqual(log.recorded, [], label);
+		assert.deepEqual(voice.said, ["What does attention compute?"], label);
+		ears.utter("weighted sums of values");
+		assert.deepEqual(server.requests.at(-1)!.history, [{ role: "teacher", text: "What does attention compute?" }], `the failed turn is not in the history: ${label}`);
+	}
+	// The opening turn: a notice and an open mic, not a session stuck on "connecting".
+	const { ears, server, log } = session();
+	server.answer({});
+	await flush();
+	assert.deepEqual(log.errors, [NOTICE]);
 	assert.equal(log.phase(), "listening");
 	assert.equal(ears.calls.listen, 1);
 });

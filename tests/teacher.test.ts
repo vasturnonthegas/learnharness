@@ -397,6 +397,26 @@ describe("teacher tool — runTeacherTool", () => {
 		assert.equal(fs.readFileSync(progressFile(), "utf-8"), before);
 	});
 
+	it("an id spelled like an Object.prototype member reads as absent, never as that member", () => {
+		const names = ["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"];
+		assert.deepEqual(server.sessionStatus(names, T0), {});
+		const before = fs.readFileSync(progressFile(), "utf-8");
+		for (const name of names) {
+			// In the queue but not an item: the same answer as any other id whose item is gone.
+			assert.throws(
+				() => server.runTeacherTool({ startedAt: T0, queue: [name], name: "record_answer", args: { item_id: name, verdict: "correct" } }, { now: () => T0 + MINUTE }),
+				(err: any) => err instanceof quiz.QuizNotFoundError,
+				name,
+			);
+		}
+		assert.equal(fs.readFileSync(progressFile(), "utf-8"), before);
+		// Beside a real item it has no verdict, so the real item is not the last one.
+		const real = writeSet("tool-proto", 1).items[0]!.id;
+		const result = server.runTeacherTool({ startedAt: T0, queue: [real, "constructor"], name: "record_answer", args: { item_id: real, verdict: "partial" } }, { now: () => T0 + MINUTE });
+		assert.equal(result.recorded?.itemId, real);
+		assert.match(result.message, /^recorded; next review in \d+ minutes?$/, "no wrap-up hint");
+	});
+
 	it("the last unrecorded item gets the wrap-up hint, with or without end_session", () => {
 		assert.equal(tool("record_answer", { item_id: queue[1], verdict: "partial" }, { canEndSession: true }).message, "recorded; next review in 6 minutes");
 		assert.equal(tool("record_answer", { item_id: queue[2], verdict: "wrong" }, { canEndSession: true }).message, "recorded; next review in 1 minute. That was the last item. Call end_session now.");
@@ -672,6 +692,100 @@ describe("teacher turn — built-in provider", () => {
 		await assert.rejects(server.teacherTurn({ startedAt: T0, queue: [c], topic: "t", history: [], text: "my answer" }, { modelFetcher: fetcher as never, now: () => T0 + MINUTE, env: {} }), (err: any) => err instanceof quiz.QuizNotFoundError);
 	});
 
+	it("a 200 whose body is not a chat completion reads as an empty reply: one tool-free retry, then the fallback line", async () => {
+		const set = writeSet("turn-shape", 1);
+		for (const body of ["null", "5", "\"ok\"", "true", "[]", "{\"choices\":null}", "{\"choices\":[null]}", "{\"choices\":[{\"message\":\"hi\"}]}"]) {
+			const log: any[] = [];
+			const result = await turn(set, fireworks([{ status: 200, body }, { status: 200, body }], log));
+			assert.deepEqual(result, { say: "Sorry, I lost my thread. Could you say that again?", recorded: [], ended: false, complete: false }, body);
+			assert.equal(log.length, 2, body);
+			assert.equal(log[1].tool_choice, "none", body);
+		}
+	});
+
+	it("a key never reaches an error message: an upstream body that echoes it is redacted, also across the 300-character cut", async () => {
+		const set = writeSet("turn-echo", 1);
+		const KEY = "fw-echo-SECRET-5c1e9a7742";
+		const echo = (body: string) => (async () => new Response(body, { status: 401 })) as never;
+		await withEnv({ FIREWORKS_API_KEY: KEY }, async () => {
+			await assert.rejects(turn(set, echo(`{"error":"Invalid API key: ${KEY}"}`)), (err: any) =>
+				err instanceof quiz.QuizModelError && err.status === 502
+				&& err.message === "Fireworks accounts/fireworks/models/inkling-2-mini answered 401: {\"error\":\"Invalid API key: [redacted]\"}");
+			// The key straddles the cut: redacted first, so its first half is not left behind.
+			await assert.rejects(turn(set, echo(`${"x".repeat(290)}${KEY}`)), (err: any) =>
+				err instanceof quiz.QuizModelError && !err.message.includes("fw-echo") && err.message.endsWith(`${"x".repeat(290)}[redacted]`));
+			// A network error that quotes the key is covered too.
+			const throws = (async () => { throw new TypeError(`Headers.append: "Bearer ${KEY}" is an invalid header value.`); }) as never;
+			await assert.rejects(turn(set, throws), (err: any) =>
+				err instanceof quiz.QuizModelError && err.status === 502 && err.message.endsWith("request failed: Headers.append: \"Bearer [redacted]\" is an invalid header value."));
+		});
+		// Stored with a stray line break at the end: the echo carries the trimmed form.
+		await withEnv({ FIREWORKS_API_KEY: `${KEY}\n` }, async () => {
+			await assert.rejects(turn(set, echo(`bad key ${KEY}`)), (err: any) => err instanceof quiz.QuizModelError && err.message.endsWith("answered 401: bad key [redacted]"));
+		});
+		assert.equal(quiz.redactSecrets("nothing secret here"), "nothing secret here");
+	});
+
+	it("a key that cannot be a header value is refused before any request, without quoting it", async () => {
+		const set = writeSet("turn-badkey", 1);
+		const KEY = "fw-bad-SECRET-77aa01c3";
+		for (const bad of [`${KEY}\nX-Injected: 1`, `${KEY}\rmore`, `${KEY}\0more`, `${KEY}\u2019`]) {
+			await withEnv({ FIREWORKS_API_KEY: bad }, async () => {
+				await assert.rejects(turn(set, noModel as never), (err: any) =>
+					err instanceof quiz.QuizModelError && err.status === 503 && !err.message.includes("SECRET") && err.message.startsWith("FIREWORKS_API_KEY cannot be sent"), JSON.stringify(bad));
+			});
+		}
+		// Whitespace at the ends is what fetch drops anyway: such a key is still sent.
+		await withEnv({ FIREWORKS_API_KEY: `${KEY}\n` }, async () => {
+			let requests = 0;
+			const fetcher = async () => {
+				requests++;
+				return Response.json({ choices: [{ message: { role: "assistant", content: "Hello." } }] });
+			};
+			assert.equal((await turn(set, fetcher as never)).say, "Hello.");
+			assert.equal(requests, 1);
+		});
+	});
+
+	it("the store turning unreadable after a verdict was written still returns that verdict", async () => {
+		const set = writeSet("turn-corrupt", 2);
+		const [a, b] = set.items.map((i) => i.id);
+		const request = (text: string) => ({ startedAt: T0, queue: [a!, b!], topic: "t", history: [], text });
+		let good = "";
+		/** Runs `replies`, breaking the progress file just before model call number `at`. */
+		const breaking = (replies: ReturnType<typeof fireworks>, at: number) => {
+			let calls = 0;
+			return (async (url: string | URL | Request, init?: RequestInit) => {
+				if (++calls === at) {
+					good = fs.readFileSync(progressFile(), "utf-8");
+					fs.writeFileSync(progressFile(), "{not json");
+				}
+				return replies(url, init);
+			}) as never;
+		};
+		try {
+			// The verdict is written, the store breaks, the model then only speaks: the closing read fails.
+			const result = await server.teacherTurn(request("my answer"), {
+				modelFetcher: breaking(fireworks([{ content: null, tool_calls: [recordCall("c1", a!, "correct")] }, { content: "Good. Next question?" }]), 2),
+				now: () => T0 + MINUTE,
+				env: {},
+			});
+			assert.deepEqual(result.recorded.map((r) => `${r.itemId}:${r.verdict}`), [`${a}:correct`]);
+			assert.equal(result.say, "Good. Next question?");
+			assert.equal(result.ended, false);
+			assert.equal(result.complete, false, "unknown, so not claimed");
+			fs.writeFileSync(progressFile(), good);
+			assert.deepEqual(server.sessionStatus([a!, b!], T0), { [a!]: "correct" }, "the verdict is on disk");
+			// With nothing written this turn the same failure is still an error.
+			await assert.rejects(
+				server.teacherTurn(request("go on"), { modelFetcher: breaking(fireworks([{ content: "Tell me more." }]), 1), now: () => T0 + 2 * MINUTE, env: {} }),
+				(err: any) => err instanceof quiz.QuizStorageError && err.status === 500,
+			);
+		} finally {
+			if (good) fs.writeFileSync(progressFile(), good);
+		}
+	});
+
 	it("a model failure with nothing written is still an error, even after end_session", async () => {
 		const set = writeSet("turn-cut-none", 2);
 		await assert.rejects(turn(set, fireworks([{ content: null, tool_calls: [endCall("c1")] }, { status: 500, body: "x" }])), (err: any) => err instanceof quiz.QuizModelError && err.status === 502);
@@ -719,6 +833,16 @@ describe("teacher providers — ElevenLabs grant", () => {
 			calls.length = 0;
 			await server.startTeacherSession({ setId: "start-set", limit: 1 }, { fetcher: xiFetch, now: () => T0 + 2 * DAY });
 			assert.deepEqual(calls.map((c) => new URL(c.url).pathname), ["/v1/convai/conversation/token"], "agent is reused, not re-created");
+		});
+	});
+
+	it("an ElevenLabs error that echoes the key is redacted", async () => {
+		const KEY = "xi-echo-SECRET-0b7d44e1";
+		await withEnv({ ELEVENLABS_API_KEY: KEY }, async () => {
+			const refuses = async () => new Response(`{"detail":"Invalid API key ${KEY}"}`, { status: 401 });
+			await assert.rejects(server.startTeacherSession({ setId: "start-set", limit: 1 }, { fetcher: refuses as never, now: () => T0 + 2 * DAY }), (err: any) =>
+				err instanceof quiz.VoiceUnavailableError && err.status === 502 && !err.message.includes("SECRET")
+				&& err.message === "ElevenLabs GET /v1/convai/conversation/token answered 401: {\"detail\":\"Invalid API key [redacted]\"}");
 		});
 	});
 });
