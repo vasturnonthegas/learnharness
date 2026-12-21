@@ -137,7 +137,8 @@ export function teacherPrompt(queue: QueuedItem[], topic: string, opts: { canEnd
 		...(q.explanation ? [`   Why: ${q.explanation}`] : []),
 	].join("\n"));
 	const state = queue.map((q) => {
-		const verdict = opts.status?.[q.id];
+		// Own keys only: an id spelled like an Object.prototype member ("constructor") has no verdict.
+		const verdict = opts.status && Object.hasOwn(opts.status, q.id) ? opts.status[q.id] : undefined;
 		return `- ${q.id}: ${verdict ? `recorded as ${verdict}` : "not yet recorded"}`;
 	});
 	return [

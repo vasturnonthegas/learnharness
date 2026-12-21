@@ -539,4 +539,11 @@ test("postJson posts JSON and surfaces the route's error message", async () => {
 	assert.deepEqual(sent[0]!.init.headers, { "Content-Type": "application/json" });
 	await assert.rejects(postJson("/api/quiz/teacher/turn", {}, async () => Response.json({ error: "this session is out of date — start a new one" }, { status: 409 })), /out of date/);
 	await assert.rejects(postJson("/api/quiz/teacher/turn", {}, async () => new Response("<html>", { status: 502 })), /\/api\/quiz\/teacher\/turn failed \(502\)/);
+	// A failure body that carries no words of the server's gets the plain line, never a TypeError or "[object Object]".
+	for (const body of ["null", "5", "\"down\"", "[]", "{}", "{\"error\":null}", "{\"error\":\"\"}", "{\"error\":{\"code\":7}}", "{\"error\":[\"x\"]}", "{\"error\":404}"]) {
+		await assert.rejects(postJson("/api/quiz/teacher/turn", {}, async () => new Response(body, { status: 500 })), (err: any) => {
+			assert.equal(err.message, "/api/quiz/teacher/turn failed (500)", body);
+			return true;
+		});
+	}
 });

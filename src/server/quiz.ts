@@ -176,19 +176,55 @@ const SECRET_KEY_IDS = ["FIREWORKS_API_KEY", "GEMINI_API_KEY", "ELEVENLABS_API_K
  * reach the browser (quizErrorResponse), and a provider can quote the key
  * back: a 401 body that echoes it, a platform error that prints the header. */
 export function redactSecrets(text: string): string {
-	let out = text;
+	// Where each live key occurs, as [start, end) spans of `text`.
+	const spans: [number, number][] = [];
 	for (const id of SECRET_KEY_IDS) {
-		// Trimmed: fetch drops whitespace at the ends of a header value, so that is the form an echo carries.
+		// Trimmed: that is the form a key is sent in, so that is the form an echo carries.
 		const value = keyValue(id)?.trim();
 		// Short values are skipped: replacing them would shred ordinary words and map out the key.
-		if (value && value.length >= 8) out = out.replaceAll(value, "[redacted]");
+		if (!value || value.length < 8) continue;
+		for (let at = text.indexOf(value); at !== -1; at = text.indexOf(value, at + 1)) spans.push([at, at + value.length]);
 	}
-	return out;
+	// Keys can overlap (one sits inside another, or they share an end). Overlapping spans are
+	// replaced as one: key by key, the first replacement would cut the other key in two and
+	// leave its ends in the message.
+	spans.sort((x, y) => x[0] - y[0]);
+	let out = "";
+	/** Everything before this index is already copied or replaced. */
+	let done = 0;
+	for (const [start, end] of spans) {
+		if (start >= done) out += `${text.slice(done, start)}[redacted]`;
+		if (end > done) done = end;
+	}
+	return out + text.slice(done);
+}
+
+/** `value` as a request header carries it, or null when fetch would refuse it: a NUL
+ * or a line break inside it, or a character past Latin-1. Whitespace around a stored
+ * key (a pasted line break) is not part of the key and is dropped. */
+export function headerSafe(value: string): string | null {
+	const sent = value.trim();
+	return sent.includes("\0") || /[\r\n\u0100-\uffff]/.test(sent) ? null : sent;
 }
 
 /** The start of a provider's error body for an error message: redacted before
  * it is cut, so a key that straddles the cut cannot leave its first half behind. */
 export const upstreamExcerpt = (body: string): string => redactSecrets(body).slice(0, 300);
+
+/** What a rejected fetch says about itself: whether it was the timeout, and its
+ * reason in words. A rejection can carry anything (null, a string, an object that
+ * cannot be read or printed), so nothing about it is assumed. */
+export function fetchFailure(err: unknown): { timedOut: boolean; why: string } {
+	let timedOut = false;
+	let why = "unknown error";
+	try {
+		timedOut = (err as { name?: unknown } | null | undefined)?.name === "TimeoutError";
+		why = String(err instanceof Error ? err.message : err);
+	} catch {
+		// Unreadable: it is still a failed request.
+	}
+	return { timedOut, why };
+}
 
 export class QuizModelError extends Error {
 	constructor(message: string, readonly status = 502) {
@@ -455,16 +491,44 @@ export function voiceAgentConfig(toolId: string, env: Record<string, string | un
 	};
 }
 
-async function xi(fetcher: Fetcher, key: string, pathname: string, init: RequestInit = {}): Promise<unknown> {
-	const res = await fetcher(`${XI}${pathname}`, {
-		...init,
-		headers: { "xi-api-key": key, "Content-Type": "application/json", ...(init.headers as Record<string, string> | undefined) },
-		signal: AbortSignal.timeout(20_000),
-	});
-	const text = await res.text();
-	if (!res.ok) throw new VoiceUnavailableError(`ElevenLabs ${init.method ?? "GET"} ${pathname.split("?")[0]} answered ${res.status}: ${upstreamExcerpt(text)}`, 502);
-	return text ? JSON.parse(text) : {};
+const XI_TIMEOUT_MS = 20_000;
+
+/** One ElevenLabs call. The answer's fields, or {} when a 200 carries anything but a
+ * JSON object (null, a number, a list, text that is not JSON): the callers then
+ * report the field they did not get. Every failure is a VoiceUnavailableError:
+ * 504 for the timeout, 502 for any other failed request or a non-2xx answer. */
+async function xi(fetcher: Fetcher, key: string, pathname: string, init: RequestInit = {}): Promise<Record<string, unknown>> {
+	// Refused here, before any request: the platform's own error for such a header quotes the whole key.
+	const sent = headerSafe(key);
+	if (sent === null) throw new VoiceUnavailableError("ELEVENLABS_API_KEY cannot be sent: it holds a line break or another character a request header cannot carry. Paste the key again.");
+	const call = `ElevenLabs ${init.method ?? "GET"} ${pathname.split("?")[0]}`;
+	let res: Response;
+	let text: string;
+	try {
+		res = await fetcher(`${XI}${pathname}`, {
+			...init,
+			headers: { "xi-api-key": sent, "Content-Type": "application/json", ...(init.headers as Record<string, string> | undefined) },
+			signal: AbortSignal.timeout(XI_TIMEOUT_MS),
+		});
+		text = await res.text();
+	} catch (err) {
+		const { timedOut, why } = fetchFailure(err);
+		throw timedOut
+			? new VoiceUnavailableError(`${call} did not answer within ${XI_TIMEOUT_MS / 1000}s`, 504)
+			: new VoiceUnavailableError(`${call} request failed: ${why}`, 502);
+	}
+	if (!res.ok) throw new VoiceUnavailableError(`${call} answered ${res.status}: ${upstreamExcerpt(text)}`, 502);
+	let data: unknown;
+	try {
+		data = JSON.parse(text);
+	} catch {
+		return {};
+	}
+	return data && typeof data === "object" && !Array.isArray(data) ? data as Record<string, unknown> : {};
 }
+
+/** An id or token from a provider's answer: a non-empty string, or nothing. */
+const textField = (value: unknown): string | undefined => (typeof value === "string" && value ? value : undefined);
 
 let provisioning: Promise<string> | null = null;
 
@@ -476,19 +540,23 @@ export function ensureVoiceAgent(deps: QuizDeps = {}): Promise<string> {
 
 async function provisionVoiceAgent(deps: QuizDeps): Promise<string> {
 	const key = keyValue("ELEVENLABS_API_KEY");
-	if (!key) throw new VoiceUnavailableError("ELEVENLABS_API_KEY is not set — add it to Vercel env vars or .env.local.");
+	// Empty or only whitespace is not a key: there is nothing to send.
+	if (!key?.trim()) throw new VoiceUnavailableError("ELEVENLABS_API_KEY is not set — add it to Vercel env vars or .env.local.");
 	const pinned = process.env.ELEVENLABS_AGENT_ID?.trim();
 	if (pinned) return pinned;
 	const stored = readJson<StoredAgent>(agentFile());
-	if (stored?.agentId && stored.configVersion === VOICE_AGENT_CONFIG_VERSION) return stored.agentId;
+	const storedId = textField(stored?.agentId);
+	if (storedId && stored?.configVersion === VOICE_AGENT_CONFIG_VERSION) return storedId;
 	const fetcher = deps.fetcher ?? fetch;
-	const tool = await xi(fetcher, key, "/v1/convai/tools", { method: "POST", body: JSON.stringify(recordAnswerToolConfig()) }) as { id?: string; tool_id?: string };
-	const toolId = tool.id ?? tool.tool_id;
+	// Ids are checked as non-empty strings, not for truthiness: a number or an object must not be stored or sent on.
+	const tool = await xi(fetcher, key, "/v1/convai/tools", { method: "POST", body: JSON.stringify(recordAnswerToolConfig()) });
+	const toolId = textField(tool.id) ?? textField(tool.tool_id);
 	if (!toolId) throw new VoiceUnavailableError("ElevenLabs tool creation returned no id", 502);
-	const agent = await xi(fetcher, key, "/v1/convai/agents/create", { method: "POST", body: JSON.stringify(voiceAgentConfig(toolId)) }) as { agent_id?: string };
-	if (!agent.agent_id) throw new VoiceUnavailableError("ElevenLabs agent creation returned no agent_id", 502);
-	writeJson(agentFile(), { agentId: agent.agent_id, toolId, configVersion: VOICE_AGENT_CONFIG_VERSION, createdAt: (deps.now ?? Date.now)() } satisfies StoredAgent);
-	return agent.agent_id;
+	const agent = await xi(fetcher, key, "/v1/convai/agents/create", { method: "POST", body: JSON.stringify(voiceAgentConfig(toolId)) });
+	const agentId = textField(agent.agent_id);
+	if (!agentId) throw new VoiceUnavailableError("ElevenLabs agent creation returned no agent_id", 502);
+	writeJson(agentFile(), { agentId, toolId, configVersion: VOICE_AGENT_CONFIG_VERSION, createdAt: (deps.now ?? Date.now)() } satisfies StoredAgent);
+	return agentId;
 }
 
 /** A short-lived WebRTC conversation token for the quiz agent, provisioning
@@ -497,7 +565,7 @@ export async function mintVoiceConversationToken(deps: QuizDeps = {}): Promise<s
 	const agentId = await ensureVoiceAgent(deps);
 	const key = keyValue("ELEVENLABS_API_KEY")!;
 	const fetcher = deps.fetcher ?? fetch;
-	const token = await xi(fetcher, key, `/v1/convai/conversation/token?agent_id=${encodeURIComponent(agentId)}`) as { token?: string };
-	if (!token.token) throw new VoiceUnavailableError("ElevenLabs returned no conversation token", 502);
-	return token.token;
+	const token = textField((await xi(fetcher, key, `/v1/convai/conversation/token?agent_id=${encodeURIComponent(agentId)}`)).token);
+	if (!token) throw new VoiceUnavailableError("ElevenLabs returned no conversation token", 502);
+	return token;
 }

@@ -61,6 +61,10 @@ export async function startTeacherDriver(grant: TeacherGrant, events: TeacherDri
 export async function postJson<T>(path: string, body: unknown, request: typeof fetch = fetch): Promise<T> {
 	const res = await request(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 	const data: unknown = await res.json().catch(() => ({}));
-	if (!res.ok) throw new Error((data as { error?: string }).error ?? `${path} failed (${res.status})`);
+	if (!res.ok) {
+		// The server's own words when it sent some; any other failure body (null, a list, an error that is not text) gets the plain line.
+		const error = data && typeof data === "object" ? (data as { error?: unknown }).error : undefined;
+		throw new Error(typeof error === "string" && error ? error : `${path} failed (${res.status})`);
+	}
 	return data as T;
 }

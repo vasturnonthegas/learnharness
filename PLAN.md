@@ -86,6 +86,8 @@ Rules that hold for every provider:
 | 2 | `elevenlabs` | `ELEVENLABS_API_KEY` is set | no key; code path still untested against the real service |
 | 3 | `builtin` | `FIREWORKS_API_KEY` is set | ready |
 
+A key counts as set when it holds more than whitespace. An empty or blank value makes no provider ready, and a turn or a voice grant asked for anyway answers 503 ("… missing" / "… is not set").
+
 ## 4. Contracts
 
 These are exact. `src/core/teacher.ts` is written first, verbatim, so both work packages compile against it.
@@ -225,7 +227,7 @@ end_session    {}                                                             //
 
 Argument parsing is lenient on purpose, because the caller is a model: `args` may be an object or a JSON string, `item_id` is trimmed before matching, and `verdict` is trimmed and matched case-insensitively (`" Correct "` records `correct`). Anything else is one of the two error rows above.
 
-Ids are data, never property names: the queue arrives from the browser, so an id spelled like an `Object.prototype` member (`constructor`, `toString`) is looked up as an own key only. It has no verdict (`sessionStatus` leaves it out) and no item, so recording it answers like any other id whose item is gone (404).
+Ids are data, never property names: the queue arrives from the browser, so an id spelled like an `Object.prototype` member (`constructor`, `toString`) is looked up as an own key only. It has no verdict (`sessionStatus` leaves it out) and no item, so recording it answers like any other id whose item is gone (404). The prompt's session-state block follows the same rule: an id with no entry of its own in the status reads `not yet recorded`.
 
 ### 4.3 Teacher prompt
 
@@ -276,7 +278,9 @@ Tested against Inkling 2 Mini over six scripted conversations: correct / vague-t
 - Never silent: if nothing was said after the loop, make one more call with `tool_choice: "none"`; if that is empty too, `say` is "Sorry, I lost my thread. Could you say that again?".
 - Never drops a written verdict: a failure — the model (HTTP error, timeout) or a tool call that throws (its item was deleted mid-turn, a failed write) — is an error only while this turn has written nothing. Once a verdict is on disk, the turn makes no further model call and returns that verdict with whatever was already said (or the lost-thread line) and `ended: false`, so the browser's chips still match the disk and the next turn can end the session properly. The same holds for the turn's closing read of the session status: if the store has turned unreadable by then, a turn that wrote a verdict still returns it, with `complete: false` because completeness is unknown.
 - A 200 whose body is not a chat completion (`null`, a number, a list, no `choices`) is an empty reply, the same as `{}`: it gets the tool-free retry and then the lost-thread line.
-- No key in an error: error messages reach the browser, and a provider can quote the key back (a 401 body that echoes it, a platform error that prints the `Authorization` header). The live values of the model and voice keys are replaced with `[redacted]` in every model and voice error, and a provider's error body is redacted before it is cut to 300 characters, so a key that straddles the cut leaves nothing behind. A `FIREWORKS_API_KEY` that cannot be a header value (a line break or NUL inside it, a character past Latin-1) is refused with 503 before any request, in words that do not quote it. Whitespace at the ends is not a reason to refuse: `fetch` drops it.
+- Failure statuses: a missing key is 503 "FIREWORKS_API_KEY missing"; the 20 s timeout is 504; every other failed request is 502, whatever the request was rejected with (an `Error`, `null`, a value that cannot be printed); a non-2xx answer is 502 with the start of the provider's body.
+- No key in an error: error messages reach the browser, and a provider can quote the key back (a 401 body that echoes it, a platform error that prints the `Authorization` header). The live values of the model and voice keys are replaced with `[redacted]` in every model and voice error, and a provider's error body is redacted before it is cut to 300 characters, so a key that straddles the cut leaves nothing behind. Keys that overlap (one inside another, or sharing an end) are replaced as one span, so neither leaves its ends behind. Only the literal value is matched: a key echoed URL-encoded, JSON-escaped, base64-encoded, in another letter case or split in two is not recognized. That is a known limit, not something the code attempts.
+- The key travels trimmed. Whitespace around a stored key (a pasted line break) is not part of it, and inside `Bearer <key>` a leading line break would sit in the middle of the header value, where `fetch` refuses it. A key that still cannot be a header value after trimming (a line break or NUL inside it, a character past Latin-1) is refused with 503 "FIREWORKS_API_KEY cannot be sent …" before any request, in words that do not quote it.
 - `say` is the collected content joined with spaces and passed through `sanitizeSpeech`. `reasoning_content` is ignored and never sent back.
 - Validation: `queue` is 1–25 ids that all exist, else 409 "this session is out of date — start a new one"; `text` at most 4,000 characters (413 beyond that) and never blank (400 — only `null` opens a session).
 - The learner's text is stored as the history `response` on a recorded item (existing 500-character clip).
@@ -326,6 +330,16 @@ export type TeacherDriverFactory = (grant: TeacherGrant, events: TeacherDriverEv
 /** Loads the driver for grant.provider on demand and starts it. */
 export function startTeacherDriver(grant: TeacherGrant, events: TeacherDriverEvents, options: TeacherDriverOptions): Promise<TeacherDriver>;
 ```
+
+### 4.6 ElevenLabs grant: what the provider answers
+
+The grant hands the browser a token and stores an agent id, so what ElevenLabs answers is checked before either happens (`src/server/quiz.ts`, the existing provisioning and token mint):
+
+- The tool id, the agent id and the conversation token must each be a non-empty string. A 200 whose body is not a JSON object (`null`, a number, a list, text that is not JSON), or whose field is missing or of another type, is a `VoiceUnavailableError` 502 ("ElevenLabs tool creation returned no id", "… agent creation returned no agent_id", "ElevenLabs returned no conversation token"). Nothing is stored, and no later call is made on top of a missing id. A stored agent id that is not text is not reused.
+- A failed request is a `VoiceUnavailableError` too, never a bare rejection that would reach the browser as a generic 500 and the server log in full: 504 for the 20 s timeout, 502 otherwise, with the reason redacted like every other error.
+- `ELEVENLABS_API_KEY` travels trimmed, and one that cannot be a header value is refused with 503 before any request, like the Fireworks key.
+
+All of this is covered by faked-HTTP tests only: there is still no ElevenLabs key to run it against the real service.
 
 ## 5. The built-in provider in the browser
 
@@ -380,7 +394,7 @@ turn(text)   → "thinking" → POST /api/quiz/teacher/turn → onRecorded for e
 
 - Half-duplex on purpose: the mic is closed while the teacher speaks, because the browser's echo cancellation does not cover `speechSynthesis` and the teacher would hear itself.
 - `interrupt()` while speaking: cancel speech, go to listening. `finishUtterance()` while listening: emit now. `sendText()` while speaking or listening: cancel speech or listening and take the text as the turn; false while thinking.
-- Turn failure: report through `onError`, go back to listening (the learner can repeat or type). A 2xx answer that is not a turn result (anything but a `say` string, a boolean `ended` and a `recorded` list of complete results: a proxy's page, a server from another version) is a failed turn too, not a crash that leaves the session stuck or a stray value that hangs up.
+- Turn failure: report through `onError`, go back to listening (the learner can repeat or type). A 2xx answer that is not a turn result (anything but a `say` string, a boolean `ended` and a `recorded` list of complete results: a proxy's page, a server from another version) is a failed turn too, not a crash that leaves the session stuck or a stray value that hangs up. The notice carries the server's own words when a failed response has them (`{ "error": "<text>" }`); any other failure body gets the plain line `<route> failed (<status>)`.
 - No speech recognition (Firefox, Electron, mic blocked): one notice, session continues with typed turns and spoken replies.
 - 3 minutes in "listening" with nothing heard: hang up with a notice, so a forgotten tab does not keep the mic open.
 - `stop()` while a turn is in flight: the server may already have written that turn's verdicts, so when the reply arrives its results are still reported through `onRecorded` (the chips must match the disk). Nothing else is emitted after `stop()`: no line, no speech, no phase other than "ended".
@@ -509,7 +523,7 @@ Owns: `components/teacher-driver.ts`, `components/teacher-driver-builtin.ts`, `c
 
 ### Gate
 
-`npm run typecheck` 0 errors, `npm run lint` 0, `npm run build` succeeds. `npm test`: 6,077 tests, 6,074 pass, 2 skipped, 1 failure that exists before this branch and is unrelated (`tests/chatgpt-dev-ipc.test.ts`, "desktop catalog GET…"). The four feature test files hold 123 tests, all passing.
+`npm run typecheck` 0 errors, `npm run lint` 0, `npm run build` succeeds. `npm test`: 6,088 tests, 6,085 pass, 2 skipped, 1 failure that exists before this branch and is unrelated (`tests/chatgpt-dev-ipc.test.ts`, "desktop catalog GET…"). The four feature test files hold 134 tests, all passing.
 
 ### Real model over HTTP (dev server, scratch data dir, live Inkling 2 Mini)
 

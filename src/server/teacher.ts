@@ -35,6 +35,8 @@ import type { QueuedItem, QuizProgress, QuizSet, QuizVerdict } from "../core/qui
 import { keyValue } from "./keys.ts";
 import { QuizSourceError, type Fetcher } from "./quiz-sources.ts";
 import {
+	fetchFailure,
+	headerSafe,
 	mintVoiceConversationToken,
 	QuizModelError,
 	quizSession,
@@ -88,6 +90,10 @@ export interface TeacherProvider {
 
 const queueEntries = (queue: QueuedItem[]): TeacherQueueEntry[] => queue.map((q) => ({ id: q.id, question: q.question, kind: q.kind }));
 
+/** True when the key is set. A value that is empty or only whitespace is not a key:
+ * nothing could be sent, so it must not make a provider look ready. */
+const hasKey = (id: string): boolean => Boolean(keyValue(id)?.trim());
+
 const REGISTRY: Record<TeacherProviderId, TeacherProvider> = {
 	inkling: {
 		id: "inkling",
@@ -96,7 +102,7 @@ const REGISTRY: Record<TeacherProviderId, TeacherProvider> = {
 			id: "inkling",
 			label: "Inkling Interaction",
 			ready: false,
-			reason: keyValue("INKLING_API_KEY")
+			reason: hasKey("INKLING_API_KEY")
 				? "Key found, but the adapter is not written yet: the Interaction API has no public docs."
 				: "Interaction API is a waitlist preview; no access yet.",
 		}),
@@ -109,7 +115,7 @@ const REGISTRY: Record<TeacherProviderId, TeacherProvider> = {
 	elevenlabs: {
 		id: "elevenlabs",
 		label: "ElevenLabs agent",
-		status: () => keyValue("ELEVENLABS_API_KEY")
+		status: () => hasKey("ELEVENLABS_API_KEY")
 			? { id: "elevenlabs", label: "ElevenLabs agent", ready: true }
 			: { id: "elevenlabs", label: "ElevenLabs agent", ready: false, reason: "Add ELEVENLABS_API_KEY to use the ElevenLabs agent." },
 		start: async ({ queue, topic, startedAt }, deps) => ({
@@ -128,7 +134,7 @@ const REGISTRY: Record<TeacherProviderId, TeacherProvider> = {
 		status: () => {
 			const { id } = teacherModel();
 			const detail = `browser speech + ${id.slice(id.lastIndexOf("/") + 1)} on Fireworks`;
-			return keyValue("FIREWORKS_API_KEY")
+			return hasKey("FIREWORKS_API_KEY")
 				? { id: "builtin", label: "Built-in voice", ready: true, detail }
 				: { id: "builtin", label: "Built-in voice", ready: false, reason: "Add FIREWORKS_API_KEY to run the built-in teacher.", detail };
 		},
@@ -263,23 +269,17 @@ interface ModelReply {
 	toolCalls: ToolCall[];
 }
 
-/** True when fetch would refuse `key` inside a header value: a NUL or a line
- * break in it, or a character past Latin-1. Whitespace at the ends is fine;
- * fetch drops it. */
-function unsendable(key: string): boolean {
-	const sent = key.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, "");
-	return sent.includes("\0") || /[\r\n\u0100-\uffff]/.test(sent);
-}
-
 /** One non-streamed chat completion. reasoning_content is never read, so it is never sent back. */
 async function callTeacherModel(
 	messages: ChatMessage[],
 	opts: { modelId: string; fetcher: Fetcher; reasoningEffort?: string; toolChoice?: "none"; callIndex: number },
 ): Promise<ModelReply> {
-	const key = keyValue("FIREWORKS_API_KEY");
-	if (!key) throw new QuizModelError("FIREWORKS_API_KEY missing", 503);
+	// The key travels trimmed: inside "Bearer <key>" a line break pasted in front of it would
+	// sit in the middle of the header value, where fetch refuses it instead of dropping it.
+	const key = headerSafe(keyValue("FIREWORKS_API_KEY") ?? "");
+	if (key === "") throw new QuizModelError("FIREWORKS_API_KEY missing", 503);
 	// Refused here, before any request: the platform's own error for such a header quotes the whole key.
-	if (unsendable(key)) throw new QuizModelError("FIREWORKS_API_KEY cannot be sent: it holds a line break or another character a request header cannot carry. Paste the key again.", 503);
+	if (key === null) throw new QuizModelError("FIREWORKS_API_KEY cannot be sent: it holds a line break or another character a request header cannot carry. Paste the key again.", 503);
 	let res: Response;
 	let text: string;
 	try {
@@ -299,8 +299,9 @@ async function callTeacherModel(
 		});
 		text = await res.text();
 	} catch (err) {
-		if ((err as Error).name === "TimeoutError") throw new QuizModelError(`Fireworks ${opts.modelId} did not answer within ${MODEL_TIMEOUT_MS / 1000}s`, 504);
-		throw new QuizModelError(`Fireworks ${opts.modelId} request failed: ${(err as Error).message}`);
+		const { timedOut, why } = fetchFailure(err);
+		if (timedOut) throw new QuizModelError(`Fireworks ${opts.modelId} did not answer within ${MODEL_TIMEOUT_MS / 1000}s`, 504);
+		throw new QuizModelError(`Fireworks ${opts.modelId} request failed: ${why}`);
 	}
 	if (!res.ok) throw new QuizModelError(`Fireworks ${opts.modelId} answered ${res.status}: ${upstreamExcerpt(text)}`);
 	// Any JSON value can arrive with a 200 (null, a number, a list): one without a message reads as an empty reply.

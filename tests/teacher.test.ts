@@ -182,6 +182,22 @@ describe("teacher core — prompt", () => {
 		assert.ok(prompt.indexOf("Items:") < prompt.indexOf("Session state"));
 	});
 
+	it("an item id spelled like an Object.prototype member is not yet recorded until the status names it", () => {
+		const ids = ["constructor", "hasOwnProperty", "toString", "valueOf", "__proto__"];
+		const queue: QueuedItem[] = ids.map((id) => ({ id, setId: "s", kind: "new", question: "Q?", answer: "A.", explanation: "" }));
+		const statuses: (Record<string, "correct" | "partial" | "wrong"> | undefined)[] = [undefined, {}, { "other#1": "correct" }];
+		for (const status of statuses) {
+			const prompt = core.teacherPrompt(queue, "T", { canEndSession: true, status });
+			for (const id of ids) assert.ok(prompt.includes(`- ${id}: not yet recorded`), `${id} with status ${JSON.stringify(status)}`);
+			assert.ok(!prompt.includes("recorded as"), "no verdict was given, so none is printed");
+		}
+		// An entry of its own under such a name still counts.
+		const prompt = core.teacherPrompt(queue, "T", { canEndSession: true, status: JSON.parse("{\"constructor\":\"wrong\",\"__proto__\":\"partial\"}") });
+		assert.ok(prompt.includes("- constructor: recorded as wrong"));
+		assert.ok(prompt.includes("- __proto__: recorded as partial"));
+		assert.ok(prompt.includes("- toString: not yet recorded"));
+	});
+
 	it("opening cue and tool specs are the approved strings", () => {
 		assert.equal(core.TEACHER_OPENING_CUE, "(The call just connected. Greet him briefly and ask the first item.)");
 		assert.deepEqual(core.TEACHER_PROVIDER_ORDER, ["inkling", "elevenlabs", "builtin"]);
@@ -266,6 +282,29 @@ describe("teacher providers — status and selection", () => {
 		});
 		assert.deepEqual(server.TEACHER_PROVIDERS.map((p) => p.id), ["inkling", "elevenlabs", "builtin"]);
 		assert.equal(server.resolveTeacherProvider().id, "builtin");
+	});
+
+	it("a key that is empty or only whitespace is not set: it makes no provider ready", async () => {
+		for (const blank of ["", " ", "\n", " \r\n\t "]) {
+			await withEnv({ FIREWORKS_API_KEY: blank, ELEVENLABS_API_KEY: blank, INKLING_API_KEY: blank }, async () => {
+				const { active, providers } = server.teacherOverview();
+				assert.equal(active, null, JSON.stringify(blank));
+				assert.deepEqual(providers.map((p) => p.ready), [false, false, false], JSON.stringify(blank));
+				assert.deepEqual(providers.map((p) => p.reason), [
+					"Interaction API is a waitlist preview; no access yet.",
+					"Add ELEVENLABS_API_KEY to use the ElevenLabs agent.",
+					"Add FIREWORKS_API_KEY to run the built-in teacher.",
+				], JSON.stringify(blank));
+				await assert.rejects(server.startTeacherSession({ setId: "start-set", limit: 1 }, { fetcher: noModel, modelFetcher: noModel }), (err: any) => err instanceof quiz.VoiceUnavailableError && err.status === 503);
+				// Asked for directly, with nothing stored: the same answer, and no request.
+				await assert.rejects(quiz.mintVoiceConversationToken({ fetcher: noModel }), (err: any) =>
+					err instanceof quiz.VoiceUnavailableError && err.status === 503 && err.message.startsWith("ELEVENLABS_API_KEY is not set"));
+			});
+		}
+		// Whitespace around a real key does not unset it.
+		await withEnv({ FIREWORKS_API_KEY: "\n fw-test-key \n" }, async () => {
+			assert.equal(server.teacherOverview().active, "builtin");
+		});
 	});
 
 	it("an Inkling key changes the reason but not readiness", async () => {
@@ -747,6 +786,82 @@ describe("teacher turn — built-in provider", () => {
 		});
 	});
 
+	it("a key stored with line breaks or spaces around it is sent trimmed; one that is only whitespace is missing", async () => {
+		const set = writeSet("turn-trim", 1);
+		const KEY = "fw-trim-SECRET-9d2c66b0";
+		for (const stored of [`\n${KEY}`, `\r\n${KEY}\r\n`, `\r${KEY}`, `  ${KEY}  `, `\t${KEY}\n`, KEY]) {
+			await withEnv({ FIREWORKS_API_KEY: stored }, async () => {
+				const sent: string[] = [];
+				const fetcher = async (_url: string | URL | Request, init?: RequestInit) => {
+					sent.push((init?.headers as Record<string, string>).Authorization!);
+					return Response.json({ choices: [{ message: { role: "assistant", content: "Hello." } }] });
+				};
+				assert.equal((await turn(set, fetcher as never)).say, "Hello.", JSON.stringify(stored));
+				// A line break in front of the key would sit inside "Bearer <key>", where fetch refuses the header.
+				assert.deepEqual(sent, [`Bearer ${KEY}`], JSON.stringify(stored));
+				assert.doesNotThrow(() => new Headers({ Authorization: sent[0]! }));
+			});
+		}
+		for (const blank of ["", " ", "\n", " \r\n\t "]) {
+			await withEnv({ FIREWORKS_API_KEY: blank }, async () => {
+				await assert.rejects(turn(set, noModel as never), (err: any) =>
+					err instanceof quiz.QuizModelError && err.status === 503 && err.message === "FIREWORKS_API_KEY missing", JSON.stringify(blank));
+			});
+		}
+	});
+
+	it("keys that overlap are redacted whole: none of either is left in the message", async () => {
+		const INNER = "fw-over-SECRET-1a2b3c4d";
+		await withEnv({ FIREWORKS_API_KEY: INNER, ELEVENLABS_API_KEY: `xi-head-${INNER}-tail-55e0`, GEMINI_API_KEY: undefined, INKLING_API_KEY: undefined }, () => {
+			// One key inside another: replacing the inner one first would leave the outer one's ends behind.
+			assert.equal(quiz.redactSecrets(`bad key xi-head-${INNER}-tail-55e0.`), "bad key [redacted].");
+			assert.equal(quiz.redactSecrets(`a ${INNER} b xi-head-${INNER}-tail-55e0 c ${INNER}`), "a [redacted] b [redacted] c [redacted]");
+			assert.equal(new quiz.QuizModelError(`401: xi-head-${INNER}-tail-55e0`).message, "401: [redacted]");
+		});
+		// Two keys that share a middle: the text holds both, overlapping.
+		await withEnv({ FIREWORKS_API_KEY: "AAAA-1111-shared-2222", ELEVENLABS_API_KEY: "shared-2222-BBBB-3333", GEMINI_API_KEY: undefined, INKLING_API_KEY: undefined }, () => {
+			assert.equal(quiz.redactSecrets("x AAAA-1111-shared-2222-BBBB-3333 y"), "x [redacted] y");
+			assert.equal(new quiz.VoiceUnavailableError("x AAAA-1111-shared-2222-BBBB-3333 y").message, "x [redacted] y");
+		});
+		// Side by side, twice over, and a key that overlaps itself.
+		await withEnv({ FIREWORKS_API_KEY: "abababab", ELEVENLABS_API_KEY: "xi-plain-key-0001", GEMINI_API_KEY: undefined, INKLING_API_KEY: undefined }, () => {
+			assert.equal(quiz.redactSecrets("xi-plain-key-0001xi-plain-key-0001"), "[redacted][redacted]");
+			assert.equal(quiz.redactSecrets("<ababababab>"), "<[redacted]>");
+			assert.equal(quiz.redactSecrets("no key in here"), "no key in here");
+		});
+	});
+
+	it("a model fetch that rejects with anything at all is a QuizModelError: 504 for the timeout, 502 otherwise", async () => {
+		const set = writeSet("turn-reject", 1);
+		const unprintable = Object.create(null) as object;
+		const unreadable = new Proxy({}, { get() { throw new Error("no reading"); } });
+		const cases: [unknown, string][] = [
+			[null, "request failed: null"],
+			[undefined, "request failed: undefined"],
+			["socket hang up", "request failed: socket hang up"],
+			[42, "request failed: 42"],
+			[{ code: "ECONNRESET" }, "request failed: [object Object]"],
+			[unprintable, "request failed: unknown error"],
+			[unreadable, "request failed: unknown error"],
+			[new TypeError("fetch failed"), "request failed: fetch failed"],
+		];
+		for (const [reason, ending] of cases) {
+			const rejects = (() => Promise.reject(reason)) as never;
+			await assert.rejects(turn(set, rejects), (err: any) => {
+				assert.ok(err instanceof quiz.QuizModelError, `${ending}: ${String(err?.constructor?.name)}`);
+				assert.equal(err.status, 502, ending);
+				assert.equal(err.message, `Fireworks accounts/fireworks/models/inkling-2-mini ${ending}`);
+				return true;
+			});
+		}
+		// The timeout is told by its name, on an Error or on anything else that carries one.
+		for (const reason of [Object.assign(new Error("aborted"), { name: "TimeoutError" }), { name: "TimeoutError" }]) {
+			await assert.rejects(turn(set, (() => Promise.reject(reason)) as never), (err: any) =>
+				err instanceof quiz.QuizModelError && err.status === 504 && err.message === "Fireworks accounts/fireworks/models/inkling-2-mini did not answer within 20s");
+		}
+		assert.deepEqual(server.sessionStatus(set.items.map((i) => i.id), T0), {});
+	});
+
 	it("the store turning unreadable after a verdict was written still returns that verdict", async () => {
 		const set = writeSet("turn-corrupt", 2);
 		const [a, b] = set.items.map((i) => i.id);
@@ -843,6 +958,147 @@ describe("teacher providers — ElevenLabs grant", () => {
 			await assert.rejects(server.startTeacherSession({ setId: "start-set", limit: 1 }, { fetcher: refuses as never, now: () => T0 + 2 * DAY }), (err: any) =>
 				err instanceof quiz.VoiceUnavailableError && err.status === 502 && !err.message.includes("SECRET")
 				&& err.message === "ElevenLabs GET /v1/convai/conversation/token answered 401: {\"detail\":\"Invalid API key [redacted]\"}");
+		});
+	});
+});
+
+// A16: what ElevenLabs answers is checked before it is stored or handed to the browser.
+describe("teacher providers — ElevenLabs answers and failures", () => {
+	const agentPath = () => path.join(scratch, "data", "quiz", "voice-agent.json");
+	const KEY = "xi-shape-SECRET-41c7e2aa";
+	const GOOD: Record<string, string> = { tools: "{\"id\":\"tool_9\"}", agents: "{\"agent_id\":\"agent_9\"}", token: "{\"token\":\"tok_9\"}" };
+	/** ElevenLabs answering 200 with `bodies` (GOOD where not given); logs each call's path and key. */
+	const xiAnswers = (bodies: Partial<Record<"tools" | "agents" | "token", string>>, log: { path: string; key: string }[] = []) =>
+		(async (url: string | URL | Request, init?: RequestInit) => {
+			const { pathname } = new URL(String(url));
+			log.push({ path: pathname, key: (init?.headers as Record<string, string>)["xi-api-key"]! });
+			const which = pathname.endsWith("/tools") ? "tools" : pathname.endsWith("/agents/create") ? "agents" : "token";
+			return new Response(bodies[which] ?? GOOD[which], { status: 200, headers: { "Content-Type": "application/json" } });
+		}) as never;
+	const start = (fetcher: never) => server.startTeacherSession({ setId: "start-set", limit: 1, provider: "elevenlabs" }, { fetcher, modelFetcher: noModel, now: () => T0 + 2 * DAY });
+	const is502 = (message: string) => (err: any) => {
+		assert.ok(err instanceof quiz.VoiceUnavailableError, String(err));
+		assert.equal(err.status, 502);
+		assert.equal(err.message, message);
+		return true;
+	};
+	const NOT_OBJECTS = ["null", "5", "\"tool_1\"", "true", "[]", "[{\"id\":\"tool_1\"}]", "not json", ""];
+
+	it("a 200 without a usable tool id or agent id is a 502 and stores no agent", async () => {
+		await withEnv({ ELEVENLABS_API_KEY: KEY }, async () => {
+			for (const body of [...NOT_OBJECTS, "{}", "{\"id\":5}", "{\"id\":{\"a\":1}}", "{\"id\":\"\"}", "{\"id\":null,\"tool_id\":7}", "{\"tool_id\":[\"x\"]}"]) {
+				fs.rmSync(agentPath(), { force: true });
+				const log: { path: string; key: string }[] = [];
+				await assert.rejects(start(xiAnswers({ tools: body }, log)), is502("ElevenLabs tool creation returned no id"), body);
+				assert.deepEqual(log.map((c) => c.path), ["/v1/convai/tools"], `${body}: nothing is created on top of a tool that has no id`);
+				assert.equal(fs.existsSync(agentPath()), false, body);
+			}
+			for (const body of [...NOT_OBJECTS, "{}", "{\"agent_id\":7}", "{\"agent_id\":{\"a\":1}}", "{\"agent_id\":\"\"}", "{\"agent_id\":true}"]) {
+				fs.rmSync(agentPath(), { force: true });
+				await assert.rejects(start(xiAnswers({ agents: body })), is502("ElevenLabs agent creation returned no agent_id"), body);
+				assert.equal(fs.existsSync(agentPath()), false, body);
+			}
+			// Either spelling of the tool id is taken when it is text.
+			fs.rmSync(agentPath(), { force: true });
+			const grant = await start(xiAnswers({ tools: "{\"id\":7,\"tool_id\":\"tool_alt\"}" }));
+			assert.equal(grant.provider === "elevenlabs" && grant.conversationToken, "tok_9");
+			assert.deepEqual(JSON.parse(fs.readFileSync(agentPath(), "utf-8")), { agentId: "agent_9", toolId: "tool_alt", configVersion: quiz.VOICE_AGENT_CONFIG_VERSION, createdAt: T0 + 2 * DAY });
+		});
+	});
+
+	it("a 200 without a text token is a 502: nothing that is not a string reaches the browser as the token", async () => {
+		await withEnv({ ELEVENLABS_API_KEY: KEY }, async () => {
+			fs.rmSync(agentPath(), { force: true });
+			for (const body of [...NOT_OBJECTS, "{}", "{\"token\":5}", "{\"token\":true}", "{\"token\":[\"tok\"]}", "{\"token\":{\"value\":\"tok\"}}", "{\"token\":\"\"}", "{\"token\":null}"]) {
+				await assert.rejects(start(xiAnswers({ token: body })), is502("ElevenLabs returned no conversation token"), body);
+			}
+		});
+	});
+
+	it("a stored agent id that is not text is not reused: the agent is provisioned again", async () => {
+		await withEnv({ ELEVENLABS_API_KEY: KEY }, async () => {
+			for (const agentId of [7, { id: "agent_1" }, "", null, ["agent_1"]]) {
+				fs.writeFileSync(agentPath(), JSON.stringify({ agentId, configVersion: quiz.VOICE_AGENT_CONFIG_VERSION, createdAt: 1 }));
+				const log: { path: string; key: string }[] = [];
+				const grant = await start(xiAnswers({}, log));
+				assert.equal(grant.provider === "elevenlabs" && grant.conversationToken, "tok_9", JSON.stringify(agentId));
+				assert.deepEqual(log.map((c) => c.path), ["/v1/convai/tools", "/v1/convai/agents/create", "/v1/convai/conversation/token"], JSON.stringify(agentId));
+				assert.equal(JSON.parse(fs.readFileSync(agentPath(), "utf-8")).agentId, "agent_9");
+			}
+		});
+	});
+
+	it("the key is sent trimmed; one that cannot be a header value is refused before any request, without quoting it", async () => {
+		fs.rmSync(agentPath(), { force: true });
+		await withEnv({ ELEVENLABS_API_KEY: `\n ${KEY}\r\n` }, async () => {
+			const log: { path: string; key: string }[] = [];
+			await start(xiAnswers({}, log));
+			assert.equal(log.length, 3);
+			assert.ok(log.every((c) => c.key === KEY), JSON.stringify(log));
+		});
+		for (const stored of [undefined, "agent"]) {
+			for (const bad of [`${KEY}\nX-Injected: 1`, `${KEY}\rmore`, `${KEY}\0more`, `${KEY}\u2019`]) {
+				if (stored) fs.writeFileSync(agentPath(), JSON.stringify({ agentId: "agent_9", configVersion: quiz.VOICE_AGENT_CONFIG_VERSION, createdAt: 1 }));
+				else fs.rmSync(agentPath(), { force: true });
+				await withEnv({ ELEVENLABS_API_KEY: bad }, async () => {
+					const log: { path: string; key: string }[] = [];
+					await assert.rejects(start(xiAnswers({}, log)), (err: any) =>
+						err instanceof quiz.VoiceUnavailableError && err.status === 503 && !err.message.includes("SECRET") && err.message.startsWith("ELEVENLABS_API_KEY cannot be sent"), JSON.stringify(bad));
+					assert.equal(log.length, 0, JSON.stringify(bad));
+				});
+			}
+		}
+	});
+
+	it("a request that fails or times out is a VoiceUnavailableError, never a bare rejection", async () => {
+		await withEnv({ ELEVENLABS_API_KEY: KEY }, async () => {
+			const cases: [unknown, number, string][] = [
+				[new TypeError("fetch failed"), 502, "request failed: fetch failed"],
+				[null, 502, "request failed: null"],
+				[undefined, 502, "request failed: undefined"],
+				[Object.create(null), 502, "request failed: unknown error"],
+				[Object.assign(new Error("aborted"), { name: "TimeoutError" }), 504, "did not answer within 20s"],
+				[new TypeError(`Headers.append: "${KEY}" is an invalid header value.`), 502, "request failed: Headers.append: \"[redacted]\" is an invalid header value."],
+			];
+			for (const [reason, status, ending] of cases) {
+				// With no stored agent the first call is the tool; with one it is the token.
+				fs.rmSync(agentPath(), { force: true });
+				await assert.rejects(start((() => Promise.reject(reason)) as never), (err: any) => {
+					assert.ok(err instanceof quiz.VoiceUnavailableError, `${ending}: ${String(err?.constructor?.name)}`);
+					assert.equal(err.status, status, ending);
+					assert.equal(err.message, `ElevenLabs POST /v1/convai/tools ${ending}`);
+					return true;
+				});
+				assert.equal(fs.existsSync(agentPath()), false, ending);
+				fs.writeFileSync(agentPath(), JSON.stringify({ agentId: "agent_9", configVersion: quiz.VOICE_AGENT_CONFIG_VERSION, createdAt: 1 }));
+				await assert.rejects(start((() => Promise.reject(reason)) as never), (err: any) =>
+					err instanceof quiz.VoiceUnavailableError && err.status === status && err.message === `ElevenLabs GET /v1/convai/conversation/token ${ending}`, ending);
+			}
+		});
+	});
+
+	it("through the start route these are 502 with the reason, not a bare 500", async () => {
+		const post = (body: unknown) => new Request("http://localhost/api/quiz/teacher", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+		const closed = globalThis.fetch;
+		await withEnv({ ELEVENLABS_API_KEY: KEY }, async () => {
+			try {
+				fs.rmSync(agentPath(), { force: true });
+				globalThis.fetch = xiAnswers({ tools: "null" });
+				const noTool = await startRoute.POST(post({ set: "start-set", limit: 1, provider: "elevenlabs" }));
+				assert.equal(noTool.status, 502);
+				assert.deepEqual(await noTool.json(), { error: "ElevenLabs tool creation returned no id" });
+				globalThis.fetch = xiAnswers({ token: "{\"token\":5}" });
+				const noToken = await startRoute.POST(post({ set: "start-set", limit: 1, provider: "elevenlabs" }));
+				assert.equal(noToken.status, 502);
+				assert.deepEqual(await noToken.json(), { error: "ElevenLabs returned no conversation token" });
+				globalThis.fetch = (() => Promise.reject(new TypeError("fetch failed"))) as never;
+				const down = await startRoute.POST(post({ set: "start-set", limit: 1, provider: "elevenlabs" }));
+				assert.equal(down.status, 502);
+				assert.deepEqual(await down.json(), { error: "ElevenLabs GET /v1/convai/conversation/token request failed: fetch failed" });
+			} finally {
+				globalThis.fetch = closed;
+				fs.rmSync(agentPath(), { force: true });
+			}
 		});
 	});
 });
