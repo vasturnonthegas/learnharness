@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { BuiltinTeacherGrant, InklingTeacherGrant, TeacherRecorded, TeacherTurnRequest, TeacherTurnResult } from "../src/core/index.ts";
+import type { BuiltinTeacherGrant, ElevenLabsTeacherGrant, InklingTeacherGrant, TeacherRecorded, TeacherTurnRequest, TeacherTurnResult } from "../src/core/index.ts";
 import { postJson, startTeacherDriver, type TeacherDriverEvents, type TeacherLine, type TeacherPhase } from "../components/teacher-driver.ts";
 import { IDLE_HANG_UP_MS, IDLE_NOTICE, LISTEN_GAP_MS, NO_RECOGNITION_NOTICE, runBuiltinTeacher } from "../components/teacher-driver-builtin.ts";
 import type { SpeechIn, SpeechOut, TeacherTimers } from "../components/teacher-speech.ts";
@@ -104,7 +104,7 @@ function fakeVoice(supported = true) {
 /** The turn endpoint: requests wait until the test answers them. */
 function fakeServer() {
 	const requests: TeacherTurnRequest[] = [];
-	const waiting: { resolve(result: TeacherTurnResult): void; reject(err: Error): void }[] = [];
+	const waiting: { resolve(result: TeacherTurnResult): void; reject(err: unknown): void }[] = [];
 	return {
 		requests,
 		postTurn(request: TeacherTurnRequest) {
@@ -120,6 +120,12 @@ function fakeServer() {
 			const next = waiting.shift();
 			assert.ok(next, "no turn is waiting");
 			next.reject(new Error(message));
+		},
+		/** A request that rejects with any value at all, not only an Error. */
+		reject(reason: unknown) {
+			const next = waiting.shift();
+			assert.ok(next, "no turn is waiting");
+			next.reject(reason);
 		},
 		/** A 2xx answer with any body at all. */
 		answer(body: unknown) {
@@ -362,6 +368,36 @@ test("loop: a failed turn reports and returns to listening", async () => {
 	assert.equal(server.requests.at(-1)!.text, "weighted sums of values");
 });
 
+test("loop: a turn request that rejects with anything at all is one notice and back to listening", async () => {
+	const unprintable = Object.create(null) as object;
+	const cases: [unknown, string][] = [
+		[null, "Couldn't reach the teacher: null"],
+		[undefined, "Couldn't reach the teacher: undefined"],
+		["offline", "Couldn't reach the teacher: offline"],
+		[{ code: 7 }, "Couldn't reach the teacher: [object Object]"],
+		// A value that cannot be printed used to throw inside the failure handler: no notice, no listening.
+		[unprintable, "Couldn't reach the teacher: unknown error"],
+		[{ toString() { throw new Error("no"); } }, "Couldn't reach the teacher: unknown error"],
+	];
+	for (const [reason, notice] of cases) {
+		const { ears, server, log, teacherSays } = session();
+		await teacherSays("What does attention compute?");
+		ears.utter("weighted sums");
+		server.reject(reason);
+		await flush();
+		assert.deepEqual(log.errors, [notice]);
+		assert.equal(log.phase(), "listening", notice);
+		assert.equal(ears.calls.listen, 2, notice);
+	}
+	// The opening turn takes the same path.
+	const { ears, server, log } = session();
+	server.reject(unprintable);
+	await flush();
+	assert.deepEqual(log.errors, ["Couldn't reach the teacher: unknown error"]);
+	assert.equal(log.phase(), "listening");
+	assert.equal(ears.calls.listen, 1);
+});
+
 test("loop: a failed opening turn reports and listens", async () => {
 	const { ears, server, log } = session();
 	server.fail("this session is out of date — start a new one");
@@ -545,5 +581,57 @@ test("postJson posts JSON and surfaces the route's error message", async () => {
 			assert.equal(err.message, "/api/quiz/teacher/turn failed (500)", body);
 			return true;
 		});
+	}
+});
+
+// ─── The ElevenLabs record_answer client tool ───────────────────────────────
+
+test("ElevenLabs tool: the route's words go back to the agent; a failure of any kind is `not recorded: …`, never a rejection", async () => {
+	type ClientTool = (args: unknown) => Promise<unknown>;
+	// The real driver, with the microphone and Conversation.startSession replaced: the tool is what is under test.
+	const nav = globalThis.navigator as unknown as { mediaDevices?: unknown };
+	const hadMedia = Object.getOwnPropertyDescriptor(nav, "mediaDevices");
+	Object.defineProperty(nav, "mediaDevices", { configurable: true, value: { getUserMedia: async () => ({ getTracks: () => [] }) } });
+	const { Conversation } = await import("@elevenlabs/client");
+	const originalStart = Conversation.startSession;
+	const originalFetch = globalThis.fetch;
+	let tools: Record<string, ClientTool> = {};
+	(Conversation as unknown as { startSession: unknown }).startSession = async (options: { clientTools: Record<string, ClientTool> }) => {
+		tools = options.clientTools;
+		return { endSession: async () => {} };
+	};
+	let toolRoute: () => Promise<Response> = async () => Response.json({});
+	const sent: { url: string; body: unknown }[] = [];
+	globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+		sent.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+		return toolRoute();
+	}) as typeof fetch;
+	try {
+		const { startElevenLabsTeacher } = await import("../components/teacher-driver-elevenlabs.ts");
+		const log = recorder();
+		const eleven: ElevenLabsTeacherGrant = { provider: "elevenlabs", startedAt: 5, topic: "Notes", queue: [{ id: "notes-a#1", question: "Q", kind: "new" }], conversationToken: "tok", prompt: "p", firstMessage: "f" };
+		await startElevenLabsTeacher(eleven, log.events, { patienceMs: 2000 });
+		const call = (verdict: string) => tools.record_answer!({ item_id: "notes-a#1", verdict });
+
+		const recorded = recordedItem("notes-a#1", "correct");
+		toolRoute = async () => Response.json({ ok: true, message: "recorded; next review tomorrow", recorded });
+		assert.equal(await call("correct"), "recorded; next review tomorrow");
+		assert.deepEqual(log.recorded, [recorded]);
+		assert.deepEqual(sent, [{ url: "/api/quiz/teacher/tool", body: { startedAt: 5, queue: ["notes-a#1"], name: "record_answer", args: { item_id: "notes-a#1", verdict: "correct" } } }]);
+
+		toolRoute = async () => Response.json({ error: "no quiz item notes-a#1" }, { status: 404 });
+		assert.equal(await call("wrong"), "not recorded: no quiz item notes-a#1");
+
+		// A request that rejects with something that is not an Error, or cannot be printed, still answers the agent.
+		for (const [reason, words] of [[null, "null"], [undefined, "undefined"], ["offline", "offline"], [Object.create(null), "unknown error"]] as [unknown, string][]) {
+			toolRoute = () => Promise.reject(reason);
+			assert.equal(await call("wrong"), `not recorded: ${words}`);
+		}
+		assert.deepEqual(log.recorded, [recorded], "nothing more was reported");
+	} finally {
+		globalThis.fetch = originalFetch;
+		(Conversation as unknown as { startSession: unknown }).startSession = originalStart;
+		if (hadMedia) Object.defineProperty(nav, "mediaDevices", hadMedia);
+		else delete nav.mediaDevices;
 	}
 });

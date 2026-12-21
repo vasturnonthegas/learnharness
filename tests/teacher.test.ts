@@ -256,6 +256,22 @@ describe("teacher core — speech text", () => {
 			assert.doesNotMatch(once, /[*_`]|[\w-]+#\d+|^(?:#|[-+•](?: |$))/, JSON.stringify(text));
 		}
 	});
+	it("failureText puts any thrown value into words and never throws", () => {
+		assert.equal(core.failureText(new Error("the model timed out")), "the model timed out");
+		assert.equal(core.failureText(new TypeError("")), "");
+		assert.equal(core.failureText(null), "null");
+		assert.equal(core.failureText(undefined), "undefined");
+		assert.equal(core.failureText("offline"), "offline");
+		assert.equal(core.failureText(42), "42");
+		assert.equal(core.failureText({ code: 7 }), "[object Object]");
+		assert.equal(core.failureText(Symbol("s")), "Symbol(s)");
+		// Values that cannot be printed, or even read.
+		assert.equal(core.failureText(Object.create(null)), "unknown error");
+		assert.equal(core.failureText({ toString() { throw new Error("no"); } }), "unknown error");
+		assert.equal(core.failureText(new Proxy({}, { get() { throw new Error("no reading"); } })), "unknown error");
+		assert.equal(core.failureText(Object.assign(new Error("x"), { message: { toString() { throw new Error("no"); } } })), "unknown error");
+	});
+
 	it("splitSentences splits after . ! ? followed by whitespace and keeps the punctuation", () => {
 		assert.deepEqual(core.splitSentences("Hello there. How are you? Great!"), ["Hello there.", "How are you?", "Great!"]);
 		assert.deepEqual(core.splitSentences("It costs 3.5 dollars. Fine"), ["It costs 3.5 dollars.", "Fine"]);
@@ -986,14 +1002,14 @@ describe("teacher providers — ElevenLabs answers and failures", () => {
 
 	it("a 200 without a usable tool id or agent id is a 502 and stores no agent", async () => {
 		await withEnv({ ELEVENLABS_API_KEY: KEY }, async () => {
-			for (const body of [...NOT_OBJECTS, "{}", "{\"id\":5}", "{\"id\":{\"a\":1}}", "{\"id\":\"\"}", "{\"id\":null,\"tool_id\":7}", "{\"tool_id\":[\"x\"]}"]) {
+			for (const body of [...NOT_OBJECTS, "{}", "{\"id\":5}", "{\"id\":{\"a\":1}}", "{\"id\":\"\"}", "{\"id\":null,\"tool_id\":7}", "{\"tool_id\":[\"x\"]}", "{\"id\":\"  \"}"]) {
 				fs.rmSync(agentPath(), { force: true });
 				const log: { path: string; key: string }[] = [];
 				await assert.rejects(start(xiAnswers({ tools: body }, log)), is502("ElevenLabs tool creation returned no id"), body);
 				assert.deepEqual(log.map((c) => c.path), ["/v1/convai/tools"], `${body}: nothing is created on top of a tool that has no id`);
 				assert.equal(fs.existsSync(agentPath()), false, body);
 			}
-			for (const body of [...NOT_OBJECTS, "{}", "{\"agent_id\":7}", "{\"agent_id\":{\"a\":1}}", "{\"agent_id\":\"\"}", "{\"agent_id\":true}"]) {
+			for (const body of [...NOT_OBJECTS, "{}", "{\"agent_id\":7}", "{\"agent_id\":{\"a\":1}}", "{\"agent_id\":\"\"}", "{\"agent_id\":true}", "{\"agent_id\":\" \\n\"}"]) {
 				fs.rmSync(agentPath(), { force: true });
 				await assert.rejects(start(xiAnswers({ agents: body })), is502("ElevenLabs agent creation returned no agent_id"), body);
 				assert.equal(fs.existsSync(agentPath()), false, body);
@@ -1009,7 +1025,7 @@ describe("teacher providers — ElevenLabs answers and failures", () => {
 	it("a 200 without a text token is a 502: nothing that is not a string reaches the browser as the token", async () => {
 		await withEnv({ ELEVENLABS_API_KEY: KEY }, async () => {
 			fs.rmSync(agentPath(), { force: true });
-			for (const body of [...NOT_OBJECTS, "{}", "{\"token\":5}", "{\"token\":true}", "{\"token\":[\"tok\"]}", "{\"token\":{\"value\":\"tok\"}}", "{\"token\":\"\"}", "{\"token\":null}"]) {
+			for (const body of [...NOT_OBJECTS, "{}", "{\"token\":5}", "{\"token\":true}", "{\"token\":[\"tok\"]}", "{\"token\":{\"value\":\"tok\"}}", "{\"token\":\"\"}", "{\"token\":null}", "{\"token\":\"   \"}"]) {
 				await assert.rejects(start(xiAnswers({ token: body })), is502("ElevenLabs returned no conversation token"), body);
 			}
 		});
@@ -1048,6 +1064,66 @@ describe("teacher providers — ElevenLabs answers and failures", () => {
 				});
 			}
 		}
+	});
+
+	it("the key is read again for the token: one removed or blanked while the agent was provisioned is 503, with no token request", async () => {
+		for (const [what, change] of [["removed", () => { delete process.env.ELEVENLABS_API_KEY; }], ["blanked", () => { process.env.ELEVENLABS_API_KEY = "  \n "; }]] as [string, () => void][]) {
+			fs.rmSync(agentPath(), { force: true });
+			await withEnv({ ELEVENLABS_API_KEY: KEY }, async () => {
+				const log: { path: string; key: string }[] = [];
+				const answers = xiAnswers({}, log) as unknown as (url: string | URL | Request, init?: RequestInit) => Promise<Response>;
+				// Provisioning takes two calls; the key changes while the second one is in flight.
+				const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
+					const res = await answers(url, init);
+					if (String(url).endsWith("/agents/create")) change();
+					return res;
+				}) as never;
+				await assert.rejects(quiz.mintVoiceConversationToken({ fetcher }), (err: any) => {
+					assert.ok(err instanceof quiz.VoiceUnavailableError, `${what}: ${String(err)}`);
+					assert.equal(err.status, 503, what);
+					assert.ok(err.message.startsWith("ELEVENLABS_API_KEY is not set"), `${what}: ${err.message}`);
+					return true;
+				});
+				assert.deepEqual(log.map((c) => `${c.path} [${c.key}]`), [`/v1/convai/tools [${KEY}]`, `/v1/convai/agents/create [${KEY}]`], `${what}: no token request without a key`);
+			});
+		}
+		// A key swapped for another one in that window is simply the key of the moment.
+		fs.rmSync(agentPath(), { force: true });
+		await withEnv({ ELEVENLABS_API_KEY: KEY }, async () => {
+			const log: { path: string; key: string }[] = [];
+			const answers = xiAnswers({}, log) as unknown as (url: string | URL | Request, init?: RequestInit) => Promise<Response>;
+			const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
+				const res = await answers(url, init);
+				if (String(url).endsWith("/agents/create")) process.env.ELEVENLABS_API_KEY = "\n xi-rotated-0011aabb \n";
+				return res;
+			}) as never;
+			assert.equal(await quiz.mintVoiceConversationToken({ fetcher }), "tok_9");
+			assert.deepEqual(log.map((c) => c.key), [KEY, KEY, "xi-rotated-0011aabb"]);
+		});
+	});
+
+	it("a token that holds a live key is refused, not handed to the browser", async () => {
+		const FW = "fw-token-SECRET-7e1d09ab";
+		await withEnv({ ELEVENLABS_API_KEY: KEY, FIREWORKS_API_KEY: FW }, async () => {
+			fs.rmSync(agentPath(), { force: true });
+			for (const token of [KEY, FW, ` ${KEY} `, `prefix.${FW}.suffix`, `${KEY}${FW}`]) {
+				await assert.rejects(start(xiAnswers({ token: JSON.stringify({ token }) })), (err: any) => {
+					assert.ok(err instanceof quiz.VoiceUnavailableError, String(err));
+					assert.equal(err.status, 502);
+					assert.equal(err.message, "ElevenLabs returned a conversation token that holds an API key; it was not passed on", JSON.stringify(token));
+					return true;
+				});
+			}
+			// An ordinary token still comes through, untouched.
+			const grant = await start(xiAnswers({ token: "{\"token\":\"eyJhbGciOi.payload.signature\"}" }));
+			assert.equal(grant.provider === "elevenlabs" && grant.conversationToken, "eyJhbGciOi.payload.signature");
+			assert.ok(!JSON.stringify(grant).includes("SECRET"));
+		});
+		// A key too short to be redacted (under 8 characters) is not looked for: such a token is passed on.
+		await withEnv({ ELEVENLABS_API_KEY: "k3y-abc" }, async () => {
+			const grant = await start(xiAnswers({ token: "{\"token\":\"tok.k3y-abc.sig\"}" }));
+			assert.equal(grant.provider === "elevenlabs" && grant.conversationToken, "tok.k3y-abc.sig");
+		});
 	});
 
 	it("a request that fails or times out is a VoiceUnavailableError, never a bare rejection", async () => {

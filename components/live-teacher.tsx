@@ -17,7 +17,7 @@ import { api, dueLabel, VerdictChip } from "@/components/quiz-teacher";
 import { startTeacherDriver, type TeacherDriver, type TeacherDriverEvents, type TeacherLine, type TeacherPhase } from "@/components/teacher-driver";
 import { primeTeacherAudio } from "@/components/teacher-speech";
 import { cn } from "@/lib/utils";
-import type { TeacherGrant, TeacherOverview, TeacherRecorded } from "@/src/core";
+import { failureText, type TeacherGrant, type TeacherOverview, type TeacherRecorded } from "@/src/core";
 
 const PATIENCE_KEY = "lh.quiz.teacher.patience";
 const PATIENCE_CHOICES = [
@@ -160,7 +160,7 @@ export function LiveTeacher({ setId, teacher, onExit }: { setId?: string; teache
 		} catch (err) {
 			if (run.current !== r || r.cancelled) return;
 			run.current = null;
-			addNotice((err as Error).message);
+			addNotice(failureText(err));
 			setView("idle");
 		}
 	}

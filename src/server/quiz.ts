@@ -40,6 +40,7 @@ import {
 	type QuizVerdict,
 	type SourceBundle,
 } from "../core/quiz.ts";
+import { failureText } from "../core/teacher.ts";
 import { QUIZ_SOURCES, QuizSourceError, quizSource, type Fetcher, type QuizSourceRequest } from "./quiz-sources.ts";
 import { keyValue } from "./keys.ts";
 import { teacherOverview } from "./teacher.ts";
@@ -216,14 +217,12 @@ export const upstreamExcerpt = (body: string): string => redactSecrets(body).sli
  * cannot be read or printed), so nothing about it is assumed. */
 export function fetchFailure(err: unknown): { timedOut: boolean; why: string } {
 	let timedOut = false;
-	let why = "unknown error";
 	try {
 		timedOut = (err as { name?: unknown } | null | undefined)?.name === "TimeoutError";
-		why = String(err instanceof Error ? err.message : err);
 	} catch {
 		// Unreadable: it is still a failed request.
 	}
-	return { timedOut, why };
+	return { timedOut, why: failureText(err) };
 }
 
 export class QuizModelError extends Error {
@@ -527,8 +526,16 @@ async function xi(fetcher: Fetcher, key: string, pathname: string, init: Request
 	return data && typeof data === "object" && !Array.isArray(data) ? data as Record<string, unknown> : {};
 }
 
-/** An id or token from a provider's answer: a non-empty string, or nothing. */
-const textField = (value: unknown): string | undefined => (typeof value === "string" && value ? value : undefined);
+/** An id or token from a provider's answer: a string that holds more than whitespace, or nothing. */
+const textField = (value: unknown): string | undefined => (typeof value === "string" && value.trim() ? value : undefined);
+
+/** The ElevenLabs key as stored. Empty or only whitespace is not a key: there is
+ * nothing to send. Read at each use, so a key removed between two calls is seen. */
+function elevenLabsKey(): string {
+	const key = keyValue("ELEVENLABS_API_KEY");
+	if (!key?.trim()) throw new VoiceUnavailableError("ELEVENLABS_API_KEY is not set — add it to Vercel env vars or .env.local.");
+	return key;
+}
 
 let provisioning: Promise<string> | null = null;
 
@@ -539,9 +546,7 @@ export function ensureVoiceAgent(deps: QuizDeps = {}): Promise<string> {
 }
 
 async function provisionVoiceAgent(deps: QuizDeps): Promise<string> {
-	const key = keyValue("ELEVENLABS_API_KEY");
-	// Empty or only whitespace is not a key: there is nothing to send.
-	if (!key?.trim()) throw new VoiceUnavailableError("ELEVENLABS_API_KEY is not set — add it to Vercel env vars or .env.local.");
+	const key = elevenLabsKey();
 	const pinned = process.env.ELEVENLABS_AGENT_ID?.trim();
 	if (pinned) return pinned;
 	const stored = readJson<StoredAgent>(agentFile());
@@ -563,9 +568,13 @@ async function provisionVoiceAgent(deps: QuizDeps): Promise<string> {
  * the agent on first use. The API key never leaves the server. */
 export async function mintVoiceConversationToken(deps: QuizDeps = {}): Promise<string> {
 	const agentId = await ensureVoiceAgent(deps);
-	const key = keyValue("ELEVENLABS_API_KEY")!;
+	// Read again, and checked again: provisioning can take a minute, and the key may be gone by now.
+	const key = elevenLabsKey();
 	const fetcher = deps.fetcher ?? fetch;
 	const token = textField((await xi(fetcher, key, `/v1/convai/conversation/token?agent_id=${encodeURIComponent(agentId)}`)).token);
 	if (!token) throw new VoiceUnavailableError("ElevenLabs returned no conversation token", 502);
+	// The token is the one provider value the browser gets. One that holds a live key is not a
+	// token to pass on: refuse it rather than hand a key to the page.
+	if (redactSecrets(token) !== token) throw new VoiceUnavailableError("ElevenLabs returned a conversation token that holds an API key; it was not passed on", 502);
 	return token;
 }

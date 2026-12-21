@@ -217,6 +217,18 @@ export function sanitizeSpeech(text: string, itemIds: readonly string[] = []): s
 	return t;
 }
 
+/** What a thrown or rejected value says about itself, for an error message or a
+ * notice. It can be anything (null, a string, an object that cannot be read or
+ * printed), so nothing about it is assumed: an Error gives its message, anything
+ * else its string form, and a value that cannot be printed "unknown error". */
+export function failureText(err: unknown): string {
+	try {
+		return String(err instanceof Error ? err.message : err);
+	} catch {
+		return "unknown error";
+	}
+}
+
 /** Sentence-sized pieces for speech synthesis: split after . ! ? that are
  * followed by whitespace, keeping the punctuation. */
 export function splitSentences(text: string): string[] {

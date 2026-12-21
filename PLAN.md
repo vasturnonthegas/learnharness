@@ -86,7 +86,7 @@ Rules that hold for every provider:
 | 2 | `elevenlabs` | `ELEVENLABS_API_KEY` is set | no key; code path still untested against the real service |
 | 3 | `builtin` | `FIREWORKS_API_KEY` is set | ready |
 
-A key counts as set when it holds more than whitespace. An empty or blank value makes no provider ready, and a turn or a voice grant asked for anyway answers 503 ("… missing" / "… is not set").
+A key counts as set when it holds more than whitespace. An empty or blank value makes no provider ready, and a turn or a voice grant asked for anyway answers 503 ("… missing" / "… is not set"). This holds at every read of a key, not only the first: the key is read again before each request that carries it.
 
 ## 4. Contracts
 
@@ -196,6 +196,8 @@ export const TEACHER_OPENING_CUE: string;
 export function teacherPrompt(queue: QueuedItem[], topic: string, opts: { canEndSession: boolean; status?: Record<string, QuizVerdict> }): string;
 export function parseRecordArgs(args: unknown): { itemId: string; verdict: QuizVerdict } | { error: string };
 export function sanitizeSpeech(text: string, itemIds?: readonly string[]): string;
+/** What a thrown or rejected value says about itself. Never throws. */
+export function failureText(err: unknown): string;
 export function splitSentences(text: string): string[];
 ```
 
@@ -335,9 +337,11 @@ export function startTeacherDriver(grant: TeacherGrant, events: TeacherDriverEve
 
 The grant hands the browser a token and stores an agent id, so what ElevenLabs answers is checked before either happens (`src/server/quiz.ts`, the existing provisioning and token mint):
 
-- The tool id, the agent id and the conversation token must each be a non-empty string. A 200 whose body is not a JSON object (`null`, a number, a list, text that is not JSON), or whose field is missing or of another type, is a `VoiceUnavailableError` 502 ("ElevenLabs tool creation returned no id", "… agent creation returned no agent_id", "ElevenLabs returned no conversation token"). Nothing is stored, and no later call is made on top of a missing id. A stored agent id that is not text is not reused.
+- The tool id, the agent id and the conversation token must each be a string that holds more than whitespace. A 200 whose body is not a JSON object (`null`, a number, a list, text that is not JSON), or whose field is missing, blank or of another type, is a `VoiceUnavailableError` 502 ("ElevenLabs tool creation returned no id", "… agent creation returned no agent_id", "ElevenLabs returned no conversation token"). Nothing is stored, and no later call is made on top of a missing id. A stored agent id that is not text is not reused.
 - A failed request is a `VoiceUnavailableError` too, never a bare rejection that would reach the browser as a generic 500 and the server log in full: 504 for the 20 s timeout, 502 otherwise, with the reason redacted like every other error.
 - `ELEVENLABS_API_KEY` travels trimmed, and one that cannot be a header value is refused with 503 before any request, like the Fireworks key.
+- The key is read again, and checked again, for the token request. Creating the agent on first use takes two calls to ElevenLabs; a key removed or blanked in that time is 503 "ELEVENLABS_API_KEY is not set …" with no token request, not a crash and not a request with an empty key.
+- The token is the one provider value the browser receives. A token that is, or contains, the live value of a model or voice key is refused with 502 "ElevenLabs returned a conversation token that holds an API key; it was not passed on". The same matching rules as redaction apply (literal value, trimmed, at least 8 characters).
 
 All of this is covered by faked-HTTP tests only: there is still no ElevenLabs key to run it against the real service.
 
@@ -394,7 +398,7 @@ turn(text)   → "thinking" → POST /api/quiz/teacher/turn → onRecorded for e
 
 - Half-duplex on purpose: the mic is closed while the teacher speaks, because the browser's echo cancellation does not cover `speechSynthesis` and the teacher would hear itself.
 - `interrupt()` while speaking: cancel speech, go to listening. `finishUtterance()` while listening: emit now. `sendText()` while speaking or listening: cancel speech or listening and take the text as the turn; false while thinking.
-- Turn failure: report through `onError`, go back to listening (the learner can repeat or type). A 2xx answer that is not a turn result (anything but a `say` string, a boolean `ended` and a `recorded` list of complete results: a proxy's page, a server from another version) is a failed turn too, not a crash that leaves the session stuck or a stray value that hangs up. The notice carries the server's own words when a failed response has them (`{ "error": "<text>" }`); any other failure body gets the plain line `<route> failed (<status>)`.
+- Turn failure: report through `onError`, go back to listening (the learner can repeat or type). This holds whatever the request was rejected with: the notice is worded by `failureText`, which cannot throw, so even a value that cannot be printed ends in one notice ("Couldn't reach the teacher: unknown error") and an open microphone, never in a silent, stuck session. The same helper words the ElevenLabs tool's `not recorded: …` answer to its agent and the notice for a session that fails to start. A 2xx answer that is not a turn result (anything but a `say` string, a boolean `ended` and a `recorded` list of complete results: a proxy's page, a server from another version) is a failed turn too, not a crash that leaves the session stuck or a stray value that hangs up. The notice carries the server's own words when a failed response has them (`{ "error": "<text>" }`); any other failure body gets the plain line `<route> failed (<status>)`.
 - No speech recognition (Firefox, Electron, mic blocked): one notice, session continues with typed turns and spoken replies.
 - 3 minutes in "listening" with nothing heard: hang up with a notice, so a forgotten tab does not keep the mic open.
 - `stop()` while a turn is in flight: the server may already have written that turn's verdicts, so when the reply arrives its results are still reported through `onRecorded` (the chips must match the disk). Nothing else is emitted after `stop()`: no line, no speech, no phase other than "ended".
@@ -465,7 +469,7 @@ Two implementers work in this checkout at the same time. Neither commits. Each s
 
 Owns: `src/core/teacher.ts` (new, **first**), `src/core/quiz.ts`, `src/core/index.ts`, `src/server/teacher.ts` (new), `src/server/quiz.ts`, `src/server/index.ts`, `app/api/quiz/teacher/route.ts`, `app/api/quiz/teacher/turn/route.ts`, `app/api/quiz/teacher/tool/route.ts` (new), `app/api/quiz/voice/route.ts` (delete), `tests/teacher.test.ts` (new), `tests/quiz.test.ts`.
 
-1. `src/core/teacher.ts`: section 4.1 verbatim plus the implementations (`TEACHER_TOOLS`, `TEACHER_OPENING_CUE`, `teacherPrompt`, `parseRecordArgs`, `sanitizeSpeech`, `splitSentences`). Export from the core barrel.
+1. `src/core/teacher.ts`: section 4.1 verbatim plus the implementations (`TEACHER_TOOLS`, `TEACHER_OPENING_CUE`, `teacherPrompt`, `parseRecordArgs`, `sanitizeSpeech`, `failureText`, `splitSentences`). Export from the core barrel.
    - `sanitizeSpeech`: drop markdown markers (`*`, `_`, backticks, leading `#`, list bullets), replace any given item id and anything shaped like `word#12` with nothing, collapse all whitespace to single spaces, trim. It runs to a fixed point: sanitizing its own output changes nothing more.
    - `splitSentences`: split after `.`, `!`, `?` followed by whitespace; keep the punctuation; no empty strings; text without terminal punctuation is one sentence.
 2. `src/core/quiz.ts`: `QuizOverview.teacher: TeacherOverview` replaces `voice`; delete `voiceTutorPrompt` and `QuizVoiceSession`.
@@ -523,7 +527,7 @@ Owns: `components/teacher-driver.ts`, `components/teacher-driver-builtin.ts`, `c
 
 ### Gate
 
-`npm run typecheck` 0 errors, `npm run lint` 0, `npm run build` succeeds. `npm test`: 6,088 tests, 6,085 pass, 2 skipped, 1 failure that exists before this branch and is unrelated (`tests/chatgpt-dev-ipc.test.ts`, "desktop catalog GET…"). The four feature test files hold 134 tests, all passing.
+`npm run typecheck` 0 errors, `npm run lint` 0, `npm run build` succeeds. `npm test`: 6,093 tests, 6,090 pass, 2 skipped, 1 failure that exists before this branch and is unrelated (`tests/chatgpt-dev-ipc.test.ts`, "desktop catalog GET…"). The four feature test files hold 139 tests, all passing.
 
 ### Real model over HTTP (dev server, scratch data dir, live Inkling 2 Mini)
 

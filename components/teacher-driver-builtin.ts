@@ -17,7 +17,7 @@
  * Speech in, speech out, the turn request and the timers are injected, so
  * the loop is unit-tested with fakes (tests/teacher-driver.test.ts).
  */
-import { isVerdict, type BuiltinTeacherGrant, type TeacherTurnMessage, type TeacherTurnRequest, type TeacherTurnResult } from "@/src/core";
+import { failureText, isVerdict, type BuiltinTeacherGrant, type TeacherTurnMessage, type TeacherTurnRequest, type TeacherTurnResult } from "@/src/core";
 import { postJson, type TeacherDriver, type TeacherDriverEvents, type TeacherDriverFactory, type TeacherPhase } from "./teacher-driver";
 import { browserSpeechIn, browserSpeechOut, browserTimers, type SpeechIn, type SpeechOut, type TeacherTimers } from "./teacher-speech";
 
@@ -93,7 +93,8 @@ export function runBuiltinTeacher(grant: BuiltinTeacherGrant, events: TeacherDri
 			if (!isTurnResult(result)) throw new Error("the server's answer was not a teacher turn");
 		} catch (err) {
 			if (stopped) return;
-			events.onError(`Couldn't reach the teacher: ${err instanceof Error ? err.message : String(err)}`);
+			// failureText never throws: a rejection that cannot be printed must still end in a notice and a return to listening.
+			events.onError(`Couldn't reach the teacher: ${failureText(err)}`);
 			listen();
 			return;
 		}

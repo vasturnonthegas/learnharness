@@ -10,7 +10,7 @@
  * Moved unchanged from the quiz page's former VoiceCall component. Still
  * untested against the real service (no key yet).
  */
-import type { TeacherToolResult } from "@/src/core";
+import { failureText, type TeacherToolResult } from "@/src/core";
 import { postJson, type TeacherDriver, type TeacherDriverFactory } from "./teacher-driver";
 
 export const startElevenLabsTeacher: TeacherDriverFactory = async (grant, events) => {
@@ -41,7 +41,7 @@ export const startElevenLabsTeacher: TeacherDriverFactory = async (grant, events
 					if (result.recorded) events.onRecorded(result.recorded);
 					return result.message;
 				} catch (err) {
-					return `not recorded: ${(err as Error).message}`;
+					return `not recorded: ${failureText(err)}`;
 				}
 			},
 		},
