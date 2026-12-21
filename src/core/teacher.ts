@@ -85,6 +85,7 @@ export interface TeacherRecorded {
 	due: number;
 	scheduledDays: number;
 	reps: number;
+	rubricMatch?: { matchedPointIds: string[]; missingPointIds: string[]; coverageRatio: number };
 }
 
 /** POST /api/quiz/teacher/tool */
@@ -115,6 +116,7 @@ export interface TeacherTurnRequest {
 	history: TeacherTurnMessage[];
 	/** What the learner just said; null opens the session. */
 	text: string | null;
+	recordedVerdicts?: Record<string, QuizVerdict>;
 }
 export interface TeacherTurnResult {
 	say: string;
@@ -135,6 +137,7 @@ export function teacherPrompt(queue: QueuedItem[], topic: string, opts: { canEnd
 		`   Question: ${q.question}`,
 		`   Reference answer: ${q.answer}`,
 		...(q.explanation ? [`   Why: ${q.explanation}`] : []),
+		...(q.rubricPoints?.length ? [`   Key points: ${q.rubricPoints.map((p) => p.label).join("; ")}`] : []),
 	].join("\n"));
 	const state = queue.map((q) => {
 		// Own keys only: an id spelled like an Object.prototype member ("constructor") has no verdict.

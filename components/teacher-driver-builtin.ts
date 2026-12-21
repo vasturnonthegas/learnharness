@@ -17,7 +17,7 @@
  * Speech in, speech out, the turn request and the timers are injected, so
  * the loop is unit-tested with fakes (tests/teacher-driver.test.ts).
  */
-import { failureText, isVerdict, type BuiltinTeacherGrant, type TeacherTurnMessage, type TeacherTurnRequest, type TeacherTurnResult } from "@/src/core";
+import { failureText, isVerdict, type BuiltinTeacherGrant, type QuizVerdict, type TeacherTurnMessage, type TeacherTurnRequest, type TeacherTurnResult } from "@/src/core";
 import { postJson, type TeacherDriver, type TeacherDriverEvents, type TeacherDriverFactory, type TeacherPhase } from "./teacher-driver";
 import { browserSpeechIn, browserSpeechOut, browserTimers, type SpeechIn, type SpeechOut, type TeacherTimers } from "./teacher-speech";
 
@@ -49,11 +49,14 @@ function isTurnResult(value: unknown): value is TeacherTurnResult {
 	});
 }
 
+const FORBIDDEN_VERDICT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 /** Runs one built-in session with the given speech, transport and timers. */
 export function runBuiltinTeacher(grant: BuiltinTeacherGrant, events: TeacherDriverEvents, deps: BuiltinTeacherDeps): TeacherDriver {
 	const { speechIn, speechOut, postTurn, timers } = deps;
 	const queue = grant.queue.map((q) => q.id);
 	const history: TeacherTurnMessage[] = [];
+	const recordedVerdicts: Record<string, QuizVerdict> = Object.create(null);
 	let phase: TeacherPhase | null = null;
 	let stopped = false;
 	/** The last turn called end_session: hang up once its reply is spoken. */
@@ -88,7 +91,15 @@ export function runBuiltinTeacher(grant: BuiltinTeacherGrant, events: TeacherDri
 		setPhase(text === null ? "connecting" : "thinking");
 		let result: TeacherTurnResult;
 		try {
-			result = await postTurn({ startedAt: grant.startedAt, queue, topic: grant.topic, history: [...history], text });
+			const request: TeacherTurnRequest & { recordedVerdicts?: Record<string, QuizVerdict> } = {
+				startedAt: grant.startedAt,
+				queue,
+				topic: grant.topic,
+				history: [...history],
+				text,
+				...(Object.keys(recordedVerdicts).length > 0 ? { recordedVerdicts: { ...recordedVerdicts } } : {}),
+			};
+			result = await postTurn(request);
 			// A 2xx answer that is not a turn (a proxy's page, a server from another version) is a failed turn too.
 			if (!isTurnResult(result)) throw new Error("the server's answer was not a teacher turn");
 		} catch (err) {
@@ -99,7 +110,10 @@ export function runBuiltinTeacher(grant: BuiltinTeacherGrant, events: TeacherDri
 			return;
 		}
 		// Recorded results are written on the server: report them even after a hang-up.
-		for (const recorded of result.recorded) events.onRecorded(recorded);
+		for (const recorded of result.recorded) {
+			if (!FORBIDDEN_VERDICT_KEYS.has(recorded.itemId)) recordedVerdicts[recorded.itemId] = recorded.verdict;
+			events.onRecorded(recorded);
+		}
 		if (stopped) return;
 		if (text !== null) history.push({ role: "learner", text });
 		const say = result.say.trim();

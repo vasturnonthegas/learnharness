@@ -10,6 +10,8 @@
  * persistence live in src/server/quiz*.ts.
  */
 import type { TeacherOverview } from "./teacher.ts";
+import type { GradingMode, StudyTrackConfig } from "./track-config.ts";
+import type { RubricKeyPoint, StudyTrackOverview } from "./tracks.ts";
 
 export type QuizVerdict = "correct" | "partial" | "wrong";
 
@@ -24,6 +26,8 @@ export interface QuizItem {
 	/** Which source document the question came from. */
 	docTitle?: string;
 	docUrl?: string;
+	rubricPoints?: RubricKeyPoint[];
+	rubricSummary?: { correct: string; partial: string; wrong: string };
 }
 
 export interface QuizSet {
@@ -253,6 +257,13 @@ export function parseGeneratedItems(raw: unknown, setId: string, docs: SourceDoc
 // ─── Grading (text / browser-voice modes) ───────────────────────────────────
 
 export function gradingPrompt(item: QuizItem, response: string): { system: string; user: string } {
+	let user = `Question: ${item.question}\nReference answer: ${item.answer}\nWhy: ${item.explanation}\nLearner's answer: ${response.trim() || "(no answer)"}`;
+	if (item.rubricPoints?.length) {
+		user += `\nKey points:\n${item.rubricPoints.map((p) => `- ${p.label}${p.required ? " (required)" : ""}`).join("\n")}`;
+		if (item.rubricSummary) {
+			user += `\nRubric:\n- correct: ${item.rubricSummary.correct}\n- partial: ${item.rubricSummary.partial}\n- wrong: ${item.rubricSummary.wrong}`;
+		}
+	}
 	return {
 		system: [
 			"You grade one spoken free-recall answer against a reference answer. Be fair to paraphrase and speech-to-text slips;",
@@ -261,7 +272,7 @@ export function gradingPrompt(item: QuizItem, response: string): { system: strin
 			"feedback: ≤ 2 short spoken sentences addressed to the learner. On partial/wrong, teach the missing piece; on correct, add one sharpening detail.",
 			"Return ONLY JSON: {\"verdict\":\"correct|partial|wrong\",\"feedback\":\"…\"}",
 		].join("\n"),
-		user: `Question: ${item.question}\nReference answer: ${item.answer}\nWhy: ${item.explanation}\nLearner's answer: ${response.trim() || "(no answer)"}`,
+		user,
 	};
 }
 
@@ -341,6 +352,8 @@ export interface QuizOverview {
 	seenTotal: number;
 	model: string | null;
 	teacher: TeacherOverview;
+	tracks?: StudyTrackOverview[];
+	trackConfig?: StudyTrackConfig;
 }
 
 /** GET /api/quiz/session payload. */
@@ -359,4 +372,5 @@ export interface QuizGradeResult {
 	due: number;
 	scheduledDays: number;
 	reps: number;
+	rubric?: { matchedPointIds: string[]; missingPointIds: string[]; coverageRatio: number; gradingMode: GradingMode };
 }

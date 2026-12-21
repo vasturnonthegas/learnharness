@@ -31,11 +31,13 @@ import {
 	type TeacherTurnRequest,
 	type TeacherTurnResult,
 } from "../core/teacher.ts";
-import type { QueuedItem, QuizProgress, QuizSet, QuizVerdict } from "../core/quiz.ts";
+import { isVerdict, type QueuedItem, type QuizProgress, type QuizSet, type QuizVerdict } from "../core/quiz.ts";
+import { evaluateRubricKeyPoints } from "../core/tracks.ts";
 import { keyValue } from "./keys.ts";
 import { QuizSourceError, type Fetcher } from "./quiz-sources.ts";
 import {
 	fetchFailure,
+	findItem,
 	headerSafe,
 	mintVoiceConversationToken,
 	QuizModelError,
@@ -194,6 +196,7 @@ export async function startTeacherSession(opts: { setId?: string; limit?: number
  * Object.prototype member ("constructor", "toString") must read as absent, not
  * as that member. */
 const own = <T>(record: Record<string, T>, key: string): T | undefined => (Object.hasOwn(record, key) ? record[key] : undefined);
+const isProtoKey = (k: string): boolean => k === "__proto__" || k === "constructor" || k === "prototype";
 
 function statusFrom(progress: QuizProgress, queueIds: readonly string[], startedAt: number): Record<string, QuizVerdict> {
 	const status: Record<string, QuizVerdict> = {};
@@ -221,6 +224,8 @@ function nextReview(recorded: TeacherRecorded, now: number): string {
 export interface TeacherToolContext extends TeacherToolRequest {
 	/** What the learner just said (built-in provider); kept as the history response. */
 	response?: string;
+	/** Verdicts already known for this session (e.g. echoed from client across serverless cold starts). */
+	knownStatus?: Record<string, QuizVerdict>;
 }
 
 /** The one executor for teacher tool calls, whichever provider makes them.
@@ -233,11 +238,26 @@ export function runTeacherTool(ctx: TeacherToolContext, deps: TeacherDeps = {}):
 	if ("error" in args) return { ok: false, message: `error: ${args.error}` };
 	if (!ctx.queue.includes(args.itemId)) return { ok: false, message: `error: "${args.itemId}" is not one of this session's items; use an item_id exactly as listed` };
 	const status = sessionStatus(ctx.queue, ctx.startedAt);
-	const prior = own(status, args.itemId);
+	const known = ctx.knownStatus ?? {};
+	const prior = own(status, args.itemId) ?? own(known, args.itemId);
 	if (prior) return { ok: true, message: `already recorded as ${prior} this session; do not record it again` };
 	const now = (deps.now ?? Date.now)();
-	const recorded = recordAnswer(args.itemId, args.verdict, ctx.response, now);
-	const last = ctx.queue.every((id) => id === args.itemId || own(status, id));
+	const recorded: TeacherRecorded = recordAnswer(args.itemId, args.verdict, ctx.response, now);
+	if (ctx.response) {
+		const item = findItem(args.itemId)?.item;
+		if (item?.rubricPoints?.length) {
+			const m = evaluateRubricKeyPoints(
+				{ question: item.question, answer: item.answer, explanation: item.explanation, rubricPoints: item.rubricPoints },
+				ctx.response,
+			);
+			recorded.rubricMatch = {
+				matchedPointIds: m.matchedPointIds,
+				missingPointIds: m.missingPointIds,
+				coverageRatio: m.coverageRatio,
+			};
+		}
+	}
+	const last = ctx.queue.every((id) => id === args.itemId || Boolean(own(status, id) ?? own(known, id)));
 	const hint = last ? `. That was the last item. ${ctx.canEndSession ? "Call end_session now." : "Wrap up now."}` : "";
 	return { ok: true, message: `recorded; next review ${nextReview(recorded, now)}${hint}`, recorded };
 }
@@ -358,8 +378,22 @@ export async function teacherTurn(request: TeacherTurnRequest, deps: TeacherDeps
 	const progress = readProgress();
 	const items = ids.length >= 1 && ids.length <= MAX_QUEUE ? sessionItems(ids, startedAt, progress) : null;
 	if (!items) throw new QuizSourceError("this session is out of date — start a new one", 409);
+	const mergedStatus: Record<string, QuizVerdict> = {};
+	if (request.recordedVerdicts) {
+		for (const id of ids) {
+			if (isProtoKey(id)) continue;
+			const v = own(request.recordedVerdicts, id);
+			if (v) mergedStatus[id] = v;
+		}
+	}
+	const diskStatus = statusFrom(progress, ids, startedAt);
+	for (const id of ids) {
+		if (isProtoKey(id)) continue;
+		const v = own(diskStatus, id);
+		if (v) mergedStatus[id] = v;
+	}
 	const messages: ChatMessage[] = [
-		{ role: "system", content: teacherPrompt(items, request.topic, { canEndSession: true, status: statusFrom(progress, ids, startedAt) }) },
+		{ role: "system", content: teacherPrompt(items, request.topic, { canEndSession: true, status: mergedStatus }) },
 		...request.history.slice(-HISTORY_ENTRIES).map((m: TeacherTurnMessage): ChatMessage => ({ role: m.role === "teacher" ? "assistant" : "user", content: m.text.slice(0, HISTORY_CLIP) })),
 		{ role: "user", content: request.text ?? TEACHER_OPENING_CUE },
 	];
@@ -405,13 +439,17 @@ export async function teacherTurn(request: TeacherTurnRequest, deps: TeacherDeps
 					name: toolCall.function.name,
 					args: toolCall.function.arguments,
 					canEndSession: true,
+					knownStatus: mergedStatus,
 					...(request.text ? { response: request.text } : {}),
 				}, deps);
 			} catch (err) {
 				keepWritten(err);
 				break rounds;
 			}
-			if (result.recorded) recorded.push(result.recorded);
+			if (result.recorded) {
+				recorded.push(result.recorded);
+				if (!isProtoKey(result.recorded.itemId)) mergedStatus[result.recorded.itemId] = result.recorded.verdict;
+			}
 			if (result.ended) ended = true;
 			messages.push({ role: "tool", tool_call_id: toolCall.id, content: result.message });
 		}
@@ -430,7 +468,7 @@ export async function teacherTurn(request: TeacherTurnRequest, deps: TeacherDeps
 	let complete = false;
 	try {
 		const status = sessionStatus(ids, startedAt);
-		complete = ids.every((id) => own(status, id));
+		complete = ids.every((id) => Boolean(own(status, id) ?? (request.recordedVerdicts ? own(mergedStatus, id) : undefined)));
 	} catch (err) {
 		if (!recorded.length) throw err;
 	}
@@ -455,7 +493,25 @@ export function parseTeacherTurnRequest(body: unknown): TeacherTurnRequest | nul
 		if ((m.role !== "teacher" && m.role !== "learner") || typeof m.text !== "string") return null;
 		history.push({ role: m.role, text: m.text });
 	}
-	return { startedAt: b.startedAt, queue: b.queue, topic: b.topic, history, text: b.text as string | null };
+	let recordedVerdicts: Record<string, QuizVerdict> | undefined;
+	if (b.recordedVerdicts !== undefined) {
+		if (!b.recordedVerdicts || typeof b.recordedVerdicts !== "object" || Array.isArray(b.recordedVerdicts)) return null;
+		const raw = b.recordedVerdicts as Record<string, unknown>;
+		recordedVerdicts = {};
+		for (const key of Object.keys(raw)) {
+			const value = raw[key];
+			if (!isVerdict(value)) return null;
+			if (!isProtoKey(key)) recordedVerdicts[key] = value;
+		}
+	}
+	return {
+		startedAt: b.startedAt,
+		queue: b.queue,
+		topic: b.topic,
+		history,
+		text: b.text as string | null,
+		...(recordedVerdicts !== undefined ? { recordedVerdicts } : {}),
+	};
 }
 
 /** A POST /api/quiz/teacher/tool body, or null when it is malformed. */

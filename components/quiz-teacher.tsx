@@ -13,13 +13,30 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BookOpenCheckIcon, CheckIcon, Loader2Icon, MicIcon, MicOffIcon, SparklesIcon, Trash2Icon, Volume2Icon, XIcon } from "lucide-react";
 import { LiveTeacher } from "@/components/live-teacher";
+import { StudyTrackView } from "@/components/study-track-view";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import type { QueuedItem, QuizGradeResult, QuizOverview, QuizSessionPayload, QuizSetSummary, QuizVerdict, TeacherOverview } from "@/src/core";
+import {
+	DEFAULT_TRACK_CONFIG,
+	type QueuedItem,
+	type QuizGradeResult,
+	type QuizOverview,
+	type QuizSessionPayload,
+	type QuizSetSummary,
+	type QuizVerdict,
+	type StudyTrackConfig,
+	type StudyTrackOverview,
+	type TeacherOverview,
+} from "@/src/core";
 
 type Mode = "teacher" | "handsfree" | "text";
+type QuizView = "tracks" | "free";
+type QuizOverviewWithTracks = QuizOverview & {
+	tracks?: StudyTrackOverview[];
+	trackConfig?: StudyTrackConfig;
+};
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
 	const res = await fetch(path, { ...init, headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) } });
@@ -35,7 +52,7 @@ const VERDICT_STYLE: Record<QuizVerdict, string> = {
 };
 
 export function VerdictChip({ verdict }: { verdict: QuizVerdict }) {
-	return <span className={cn("rounded px-1.5 py-0.5 text-[11px] font-medium uppercase tracking-wide", VERDICT_STYLE[verdict])}>{verdict}</span>;
+	return <span className={cn("rounded px-1.5 py-0.5 text-xs font-medium uppercase tracking-wide", VERDICT_STYLE[verdict])}>{verdict}</span>;
 }
 
 export function dueLabel(due: number): string {
@@ -62,10 +79,17 @@ function teacherSummary(teacher: TeacherOverview): string {
 
 export function QuizTeacher({ initial }: { initial: QuizOverview }) {
 	const [overview, setOverview] = useState(initial);
+	const initialTracks = (initial as QuizOverviewWithTracks).tracks;
+	const [view, setView] = useState<QuizView>(() => (initialTracks?.length ? "tracks" : "free"));
 	const [active, setActive] = useState<{ mode: Mode; setId?: string; title: string } | null>(null);
 	const refresh = useCallback(async () => setOverview(await api<QuizOverview>("/api/quiz")), []);
 	const defaultMode: Mode = overview.teacher.active ? "teacher" : "handsfree";
 	const inkling = overview.teacher.providers.find((p) => p.id === "inkling");
+	const overviewWithTracks = overview as QuizOverviewWithTracks;
+	const tracks = overviewWithTracks.tracks;
+	const hasTracks = Boolean(tracks?.length);
+	const activeView: QuizView = hasTracks ? view : "free";
+	const serverTrackConfig = overviewWithTracks.trackConfig ?? DEFAULT_TRACK_CONFIG;
 
 	if (active) {
 		return (
@@ -80,33 +104,66 @@ export function QuizTeacher({ initial }: { initial: QuizOverview }) {
 	}
 
 	return (
-		<div className="mx-auto flex w-full max-w-3xl flex-col gap-6 overflow-y-auto px-4 py-6 md:px-8 md:py-10">
-			<header className="flex flex-col gap-1">
-				<h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight"><BookOpenCheckIcon className="size-6" />Quiz teacher</h1>
-				<p className="text-sm text-muted-foreground">
-					Free-recall questions from what you read, spaced so they stick.
-					{" "}{overview.dueTotal > 0 ? <strong className="text-foreground">{overview.dueTotal} due for review.</strong> : "Nothing due."}
-					{" "}{overview.reviewedToday > 0 && `${overview.reviewedToday} answered today.`}
-				</p>
+		<div className={cn("mx-auto flex w-full min-w-0 flex-col gap-6 overflow-y-auto px-4 py-6 md:px-8 md:py-10", activeView === "tracks" ? "max-w-5xl" : "max-w-3xl")}>
+			<header className="flex flex-wrap items-start justify-between gap-3">
+				<div className="flex min-w-0 flex-col gap-1">
+					<h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight"><BookOpenCheckIcon className="size-6 shrink-0" />Quiz teacher</h1>
+					<p className="text-sm text-muted-foreground">
+						Free-recall questions from what you read, spaced so they stick.
+						{" "}{overview.dueTotal > 0 ? <strong className="text-foreground">{overview.dueTotal} due for review.</strong> : "Nothing due."}
+						{" "}{overview.reviewedToday > 0 && `${overview.reviewedToday} answered today.`}
+					</p>
+				</div>
+				{hasTracks && (
+					<div className="flex shrink-0 gap-1 rounded-md border bg-card p-0.5" role="tablist" aria-label="Quiz view">
+						<button
+							type="button"
+							role="tab"
+							aria-selected={activeView === "tracks"}
+							data-testid="quiz-tab-tracks"
+							onClick={() => setView("tracks")}
+							className={cn("rounded px-2.5 py-1 text-xs font-medium transition-colors", activeView === "tracks" ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent/50")}
+						>Study tracks</button>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={activeView === "free"}
+							data-testid="quiz-tab-free"
+							onClick={() => setView("free")}
+							className={cn("rounded px-2.5 py-1 text-xs font-medium transition-colors", activeView === "free" ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent/50")}
+						>Free quiz</button>
+					</div>
+				)}
 			</header>
 
-			{overview.dueTotal > 0 && (
-				<div className="flex flex-wrap items-center gap-2 rounded-lg border bg-accent/30 p-3">
-					<span className="mr-auto text-sm">Review everything that's due across all sets.</span>
-					<Button size="sm" onClick={() => setActive({ mode: defaultMode, title: "Spaced review" })}><MicIcon />Review by voice</Button>
-					<Button size="sm" variant="outline" onClick={() => setActive({ mode: "text", title: "Spaced review" })}>Text</Button>
-				</div>
+			{activeView === "tracks" && tracks ? (
+				<StudyTrackView
+					tracks={tracks}
+					serverTrackConfig={serverTrackConfig}
+					teacher={overview.teacher}
+					onRefreshOverview={() => { void refresh(); }}
+				/>
+			) : (
+				<>
+					{overview.dueTotal > 0 && (
+						<div className="flex flex-wrap items-center gap-2 rounded-lg border bg-accent/30 p-3">
+							<span className="mr-auto text-sm">Review everything that's due across all sets.</span>
+							<Button size="sm" onClick={() => setActive({ mode: defaultMode, title: "Spaced review" })}><MicIcon />Review by voice</Button>
+							<Button size="sm" variant="outline" onClick={() => setActive({ mode: "text", title: "Spaced review" })}>Text</Button>
+						</div>
+					)}
+
+					<NewSetPanel overview={overview} onCreated={async (set) => { await refresh(); setActive({ mode: defaultMode, setId: set.id, title: set.title }); }} />
+
+					<section className="flex flex-col gap-2">
+						<h2 className="text-xs uppercase tracking-widest text-muted-foreground/70">Your sets</h2>
+						{overview.sets.length === 0 && <p className="text-sm text-muted-foreground">No sets yet — load today's HF Daily above.</p>}
+						{overview.sets.map((s) => (
+							<SetRow key={s.id} set={s} defaultMode={defaultMode} onStart={(mode) => setActive({ mode, setId: s.id, title: s.title })} onDeleted={refresh} />
+						))}
+					</section>
+				</>
 			)}
-
-			<NewSetPanel overview={overview} onCreated={async (set) => { await refresh(); setActive({ mode: defaultMode, setId: set.id, title: set.title }); }} />
-
-			<section className="flex flex-col gap-2">
-				<h2 className="text-xs uppercase tracking-widest text-muted-foreground/70">Your sets</h2>
-				{overview.sets.length === 0 && <p className="text-sm text-muted-foreground">No sets yet — load today's HF Daily above.</p>}
-				{overview.sets.map((s) => (
-					<SetRow key={s.id} set={s} defaultMode={defaultMode} onStart={(mode) => setActive({ mode, setId: s.id, title: s.title })} onDeleted={refresh} />
-				))}
-			</section>
 
 			<footer className="flex flex-col gap-0.5 text-xs text-muted-foreground/70">
 				<span>Questions: {overview.model ?? "no model key configured"} · Teacher: {teacherSummary(overview.teacher)}</span>
@@ -267,7 +324,7 @@ function speak(text: string): Promise<void> {
 	});
 }
 
-function TutorLoop({ setId, handsFree, onExit }: { setId?: string; handsFree: boolean; onExit: () => void }) {
+export function TutorLoop({ setId, handsFree, onGraded, onExit }: { setId?: string; handsFree: boolean; onGraded?: (result: QuizGradeResult) => void; onExit: () => void }) {
 	const [queue, setQueue] = useState<QueuedItem[] | null>(null);
 	const [index, setIndex] = useState(0);
 	const [response, setResponse] = useState("");
@@ -280,6 +337,8 @@ function TutorLoop({ setId, handsFree, onExit }: { setId?: string; handsFree: bo
 	const recognizer = useRef<SpeechRecognitionLike | null>(null);
 	const submitting = useRef(false);
 	const alive = useRef(true);
+	const onGradedRef = useRef(onGraded);
+	onGradedRef.current = onGraded;
 	useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 	const canListen = useMemo(() => speechRecognitionCtor() !== null, []);
 	const item = queue?.[index];
@@ -321,6 +380,7 @@ function TutorLoop({ setId, handsFree, onExit }: { setId?: string; handsFree: bo
 			const graded = await api<QuizGradeResult>("/api/quiz/grade", { method: "POST", body: JSON.stringify({ itemId: item.id, response: text }) });
 			setResult(graded);
 			setTally((t) => [...t, graded.verdict]);
+			onGradedRef.current?.(graded);
 			if (handsFree) await speak(`${graded.verdict === "correct" ? "Yes." : graded.verdict === "partial" ? "Almost." : "Not quite."} ${graded.feedback}`);
 		} catch (err) {
 			setError((err as Error).message);
@@ -375,8 +435,10 @@ function TutorLoop({ setId, handsFree, onExit }: { setId?: string; handsFree: bo
 		setBusy(true);
 		try {
 			const r = await api<{ due: number; scheduledDays: number; reps: number }>("/api/quiz/answer", { method: "POST", body: JSON.stringify({ itemId: item.id, verdict, response }) });
-			setResult({ itemId: item.id, verdict, feedback: "", answer: item.answer, explanation: item.explanation, ...r, self: true });
+			const graded: QuizGradeResult & { self?: boolean } = { itemId: item.id, verdict, feedback: "", answer: item.answer, explanation: item.explanation, ...r, self: true };
+			setResult(graded);
 			setTally((t) => [...t, verdict]);
+			onGradedRef.current?.(graded);
 		} catch (err) {
 			setError((err as Error).message);
 		} finally {

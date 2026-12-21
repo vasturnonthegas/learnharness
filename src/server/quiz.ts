@@ -31,6 +31,7 @@ import {
 	verdictRating,
 	DEFAULT_QUESTION_COUNT,
 	type QueuedItem,
+	type QuizGradeResult,
 	type QuizItem,
 	type QuizOverview,
 	type QuizProgress,
@@ -41,6 +42,9 @@ import {
 	type SourceBundle,
 } from "../core/quiz.ts";
 import { failureText } from "../core/teacher.ts";
+import { resolveTrackConfig } from "../core/track-config.ts";
+import { combineHybridVerdict, evaluateRubricKeyPoints, summarizeStudyTrack } from "../core/tracks.ts";
+import { getTrackModuleSet, STUDY_TRACKS } from "../core/tracks/safe-agent-delivery/index.ts";
 import { QUIZ_SOURCES, QuizSourceError, quizSource, type Fetcher, type QuizSourceRequest } from "./quiz-sources.ts";
 import { keyValue } from "./keys.ts";
 import { teacherOverview } from "./teacher.ts";
@@ -82,7 +86,8 @@ function readJson<T>(file: string): T | null {
 export function readSet(id: string): QuizSet | null {
 	if (!isSetId(id)) return null;
 	const set = readJson<QuizSet>(path.join(/* turbopackIgnore: true */ setsDir(), `${id}.json`));
-	return set && Array.isArray(set.items) ? set : null;
+	if (set && Array.isArray(set.items)) return set;
+	return getTrackModuleSet(id) ?? null;
 }
 
 export function listSets(): QuizSet[] {
@@ -396,13 +401,20 @@ export function quizOverview(now = Date.now()): QuizOverview {
 		seenTotal: Object.keys(progress.items).length,
 		model: model ? `${model.provider}/${model.id}` : null,
 		teacher: teacherOverview(),
+		tracks: STUDY_TRACKS.map((track) => summarizeStudyTrack(track, { version: 1, modules: {}, items: progress.items }, now, quizIsDue)),
+		trackConfig: resolveTrackConfig(process.env),
 	};
 }
 
 export function quizSession(opts: { setId?: string; limit?: number; now?: number } = {}): { queue: QueuedItem[]; topic: string } {
 	const now = opts.now ?? Date.now();
-	const sets = listSets();
 	const limit = Math.min(25, Math.max(1, opts.limit ?? 8));
+	const trackSet = opts.setId ? getTrackModuleSet(opts.setId) : null;
+	if (trackSet) {
+		const queue = buildSessionQueue([trackSet], readProgress(), { now, setId: trackSet.id, limit, isDue: quizIsDue });
+		return { queue, topic: trackSet.title };
+	}
+	const sets = listSets();
 	const queue = buildSessionQueue(sets, readProgress(), { now, setId: opts.setId, limit, isDue: quizIsDue });
 	const chosen = opts.setId ? sets.find((s) => s.id === opts.setId) : undefined;
 	const topic = chosen?.title ?? (queue.length ? "spaced review across everything you've studied" : "nothing queued");
@@ -410,10 +422,53 @@ export function quizSession(opts: { setId?: string; limit?: number; now?: number
 }
 
 /** Text / browser-voice mode: grade a typed or dictated answer, then record it. */
-export async function gradeAndRecord(itemId: string, response: string, deps: QuizDeps = {}) {
+export async function gradeAndRecord(itemId: string, response: string, deps: QuizDeps = {}): Promise<QuizGradeResult> {
 	const found = findItem(itemId);
 	if (!found) throw new QuizNotFoundError(`no quiz item ${itemId}`);
 	const { item } = found;
+	if (item.rubricPoints?.length) {
+		const mode = resolveTrackConfig(process.env).gradingMode;
+		const rubric = evaluateRubricKeyPoints(
+			{ question: item.question, answer: item.answer, explanation: item.explanation, rubricPoints: item.rubricPoints },
+			response,
+		);
+		let verdict: QuizVerdict;
+		let feedback: string;
+		if (obviousMiss(response)) {
+			verdict = "wrong";
+			feedback = rubric.feedback || item.explanation || item.answer;
+		} else if (mode === "keypoint") {
+			verdict = rubric.suggestedVerdict;
+			feedback = rubric.feedback;
+		} else {
+			try {
+				const graded = parseGrade((await callJsonModel(gradingPrompt(item, response), { fetcher: deps.modelFetcher, maxTokens: 400, temperature: 0, timeoutMs: 25_000 })).value);
+				const combined = combineHybridVerdict(graded, rubric);
+				verdict = combined.verdict;
+				feedback = combined.feedback;
+			} catch (err) {
+				if (mode === "hybrid" && err instanceof QuizModelError && err.status === 503) {
+					verdict = rubric.suggestedVerdict;
+					feedback = rubric.feedback;
+				} else {
+					throw err;
+				}
+			}
+		}
+		const recorded = recordAnswer(itemId, verdict, response, (deps.now ?? Date.now)());
+		return {
+			...recorded,
+			feedback,
+			answer: item.answer,
+			explanation: item.explanation,
+			rubric: {
+				matchedPointIds: rubric.matchedPointIds,
+				missingPointIds: rubric.missingPointIds,
+				coverageRatio: rubric.coverageRatio,
+				gradingMode: mode,
+			},
+		};
+	}
 	let verdict: QuizVerdict;
 	let feedback: string;
 	if (obviousMiss(response)) {

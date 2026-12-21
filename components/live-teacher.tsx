@@ -17,7 +17,7 @@ import { api, dueLabel, VerdictChip } from "@/components/quiz-teacher";
 import { startTeacherDriver, type TeacherDriver, type TeacherDriverEvents, type TeacherLine, type TeacherPhase } from "@/components/teacher-driver";
 import { primeTeacherAudio } from "@/components/teacher-speech";
 import { cn } from "@/lib/utils";
-import { failureText, type TeacherGrant, type TeacherOverview, type TeacherRecorded } from "@/src/core";
+import { failureText, type RubricKeyPoint, type TeacherGrant, type TeacherOverview, type TeacherRecorded } from "@/src/core";
 
 const PATIENCE_KEY = "lh.quiz.teacher.patience";
 const PATIENCE_CHOICES = [
@@ -41,7 +41,23 @@ interface Run {
 	driver: TeacherDriver | null;
 }
 
-export function LiveTeacher({ setId, teacher, onExit }: { setId?: string; teacher: TeacherOverview; onExit: () => void }) {
+type RecordedWithRubric = TeacherRecorded & {
+	rubricMatch?: {
+		matchedPointIds: string[];
+		missingPointIds: string[];
+		coverageRatio?: number;
+	};
+};
+
+export interface LiveTeacherProps {
+	setId?: string;
+	teacher: TeacherOverview;
+	onExit: () => void;
+	onRecorded?: (result: TeacherRecorded) => void;
+	rubricPointsByItem?: Record<string, RubricKeyPoint[]>;
+}
+
+export function LiveTeacher({ setId, teacher, onExit, onRecorded, rubricPointsByItem }: LiveTeacherProps) {
 	const [view, setView] = useState<View>("idle");
 	const [grant, setGrant] = useState<TeacherGrant | null>(null);
 	const [capabilities, setCapabilities] = useState<TeacherDriver["capabilities"] | null>(null);
@@ -55,6 +71,8 @@ export function LiveTeacher({ setId, teacher, onExit }: { setId?: string; teache
 	const [now, setNow] = useState(Date.now());
 	const run = useRef<Run | null>(null);
 	const mounted = useRef(true);
+	const onRecordedRef = useRef(onRecorded);
+	onRecordedRef.current = onRecorded;
 	const patienceRef = useRef<number>(DEFAULT_PATIENCE_MS);
 	const scroller = useRef<HTMLDivElement>(null);
 	const patienceLabel = useId();
@@ -118,7 +136,10 @@ export function LiveTeacher({ setId, teacher, onExit }: { setId?: string; teache
 				setLines((prev) => (prev.some((l) => l.id === line.id) ? prev.map((l) => (l.id === line.id ? line : l)) : [...prev, line]));
 			},
 			onRecorded(result) {
-				if (current()) setResults((prev) => ({ ...prev, [result.itemId]: result }));
+				if (current()) {
+					setResults((prev) => ({ ...prev, [result.itemId]: result }));
+					onRecordedRef.current?.(result);
+				}
 			},
 			onError(message) {
 				if (current()) addNotice(message);
@@ -255,18 +276,35 @@ export function LiveTeacher({ setId, teacher, onExit }: { setId?: string; teache
 				</div>
 			)}
 			{queue.length > 0 && (
-				<ol className="flex flex-col gap-1 text-sm">
+				<ol className="flex flex-col gap-2 text-sm">
 					{queue.map((q, i) => {
-						const result = results[q.id];
+						const result = results[q.id] as RecordedWithRubric | undefined;
+						const rubricPoints = rubricPointsByItem && Object.hasOwn(rubricPointsByItem, q.id) ? rubricPointsByItem[q.id] : undefined;
+						const matchedIds = result?.rubricMatch?.matchedPointIds;
 						return (
-							<li key={q.id} className="flex items-start gap-2">
-								<span className="w-5 shrink-0 text-right text-muted-foreground">{i + 1}.</span>
-								<span className={cn("flex-1", !result && "text-muted-foreground")}>{q.question}</span>
-								{result && (
-									<span className="flex shrink-0 items-center gap-1.5">
-										<VerdictChip verdict={result.verdict} />
-										<span className="text-xs text-muted-foreground">{dueLabel(result.due)}</span>
-									</span>
+							<li key={q.id} className="flex flex-col gap-1">
+								<div className="flex items-start gap-2">
+									<span className="w-5 shrink-0 text-right tabular-nums text-muted-foreground">{i + 1}.</span>
+									<span className={cn("min-w-0 flex-1 break-words", !result && "text-muted-foreground")}>{q.question}</span>
+									{result && (
+										<span className="flex shrink-0 items-center gap-1.5">
+											<VerdictChip verdict={result.verdict} />
+											<span className="text-xs text-muted-foreground">{dueLabel(result.due)}</span>
+										</span>
+									)}
+								</div>
+								{matchedIds && rubricPoints && rubricPoints.length > 0 && (
+									<div className="flex flex-wrap gap-1.5 pl-7" data-testid={`live-teacher-rubric-${q.id}`}>
+										{rubricPoints.map((point) => {
+											const matched = matchedIds.includes(point.id);
+											return (
+												<span key={point.id} className="inline-flex items-center gap-1.5 rounded-md border bg-card px-2 py-0.5 text-xs text-muted-foreground">
+													<span className={cn("size-1.5 shrink-0 rounded-full", matched ? "bg-success" : "bg-muted-foreground/40")} aria-hidden="true" />
+													<span>{point.label}</span>
+												</span>
+											);
+										})}
+									</div>
 								)}
 							</li>
 						);
